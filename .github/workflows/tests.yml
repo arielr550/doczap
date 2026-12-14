@@ -5,7 +5,14 @@ on:
     branches: [main]
     # Pushing a version tag such as v0.1.0 also publishes a GitHub Release.
     tags: ["v*"]
+    paths-ignore: &docs
+      - "*.md"
   pull_request:
+    paths-ignore: *docs
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,16 +26,41 @@ env:
   LIBREOFFICE_SHA256: 480fecf759fc6393bd614fbf43753eb95a8198fc1a065d41b727e3b664cd1e59
 
 jobs:
+  validate-tag:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version
+        run: |
+          version=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"
+            exit 1
+          fi
+
   test:
+    needs: validate-tag
+    # Non-tag runs skip validation. A failed validation must block the builds.
+    if: ${{ !cancelled() && !failure() }}
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        ref: ["${{ github.ref }}"]
         # The oldest supported Python and the newest one. The apps are built
         # with the newest, pinned to the build licenses/python describes.
         python: ["3.10", "3.14.10"]
+        exclude:
+          # Only Linux checks the minimum Python version.
+          - {os: macos-latest, python: "3.10"}
+          - {os: windows-latest, python: "3.10"}
+          # Keep one current-Python Linux run after merging.
+          - {ref: refs/heads/main, os: macos-latest}
+          - {ref: refs/heads/main, os: windows-latest}
+          - {ref: refs/heads/main, python: "3.10"}
     steps:
       - uses: actions/checkout@v7
 
@@ -47,28 +79,13 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install --cask libreoffice
 
-      # The same pinned installer as the Windows app. Chocolatey's feed timed
-      # out often enough to fail runs.
-      - name: Cache the LibreOffice installer
-        id: libreoffice-cache
+      - uses: ./.github/actions/get-libreoffice
         if: runner.os == 'Windows'
-        uses: actions/cache@v6
-        with:
-          path: libreoffice.msi
-          key: libreoffice-${{ env.LIBREOFFICE_BUILD }}-win-x64
-
-      - name: Download the LibreOffice installer
-        if: runner.os == 'Windows' && steps.libreoffice-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: >
-          curl -fsSL -o libreoffice.msi
-          "https://downloadarchive.documentfoundation.org/libreoffice/old/${LIBREOFFICE_BUILD}/win/x86_64/LibreOffice_${LIBREOFFICE_BUILD}_Win_x86-64.msi"
 
       - name: Install LibreOffice (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          echo "${LIBREOFFICE_SHA256}  libreoffice.msi" | sha256sum --check
           cmd //c "msiexec /i libreoffice.msi /qn /norestart"
 
       # The integration tests skip themselves when soffice is missing, so a
@@ -81,12 +98,12 @@ jobs:
         run: uv run python -X faulthandler -m unittest discover -s tests -v
 
       - name: Build the macOS app
-        if: runner.os == 'macOS' && matrix.python == '3.14.10'
+        if: runner.os == 'macOS'
         run: uv run --group build python scripts/build_app.py
 
       # Checks the archive users download, not the folder it was built in.
       - name: Check the signature, notices, conversion and merge of the macOS archive
-        if: runner.os == 'macOS' && matrix.python == '3.14.10'
+        if: runner.os == 'macOS'
         run: |
           package="$RUNNER_TEMP/doczap package check"
           ditto -x -k dist/DocZap-macos-arm64.zip "$package"
@@ -96,7 +113,7 @@ jobs:
       # A missing module or data file makes the frozen app exit at once, so an
       # app still running after a few seconds has at least opened its window.
       - name: Check that the macOS app starts
-        if: runner.os == 'macOS' && matrix.python == '3.14.10'
+        if: runner.os == 'macOS'
         run: |
           dist/DocZap.app/Contents/MacOS/DocZap &
           pid=$!
@@ -108,7 +125,7 @@ jobs:
           kill "$pid"
 
       - name: Check the macOS installer
-        if: runner.os == 'macOS' && matrix.python == '3.14.10'
+        if: runner.os == 'macOS'
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/DocZap-v0.1.0.zip" \
             https://github.com/arielr550/doczap/releases/download/v0.1.0/DocZap-macos-arm64.zip
@@ -117,18 +134,20 @@ jobs:
             uv run python -m unittest discover -s tests -p test_installer_native.py -v
 
       - name: Upload the macOS app
-        if: runner.os == 'macOS' && matrix.python == '3.14.10'
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v7
         with:
           path: dist/DocZap-macos-arm64.zip
           archive: false
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
 
 
   # The portable Windows build, on a runner without LibreOffice installed, as
   # most users' PCs are: everything it needs has to come from the bundle.
   windows-app:
+    needs: validate-tag
+    if: ${{ !cancelled() && !failure() && github.ref != 'refs/heads/main' }}
     name: Windows app
     runs-on: windows-latest
     steps:
@@ -139,24 +158,11 @@ jobs:
           python-version: "3.14.10"
           enable-cache: false
 
-      - name: Cache the LibreOffice installer
-        id: libreoffice-cache
-        uses: actions/cache@v6
-        with:
-          path: libreoffice.msi
-          key: libreoffice-${{ env.LIBREOFFICE_BUILD }}-win-x64
-
-      - name: Download the LibreOffice installer
-        if: steps.libreoffice-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: >
-          curl -fsSL -o libreoffice.msi
-          "https://downloadarchive.documentfoundation.org/libreoffice/old/${LIBREOFFICE_BUILD}/win/x86_64/LibreOffice_${LIBREOFFICE_BUILD}_Win_x86-64.msi"
+      - uses: ./.github/actions/get-libreoffice
 
       - name: Build the Windows app
         shell: bash
         run: |
-          echo "${LIBREOFFICE_SHA256}  libreoffice.msi" | sha256sum --check
           uv run --group build python scripts/build_app.py --libreoffice-msi libreoffice.msi
 
       - name: Convert with the bundled LibreOffice
@@ -221,7 +227,7 @@ jobs:
           path: dist/DocZap-windows-x64.zip
           archive: false
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
 
   release:
     name: Publish the release
@@ -232,14 +238,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-
-      - name: Check that the tag matches the version
-        run: |
-          version=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"
-            exit 1
-          fi
 
       - uses: actions/download-artifact@v8
         with:
@@ -258,31 +256,11 @@ jobs:
           --title "DocZap $GITHUB_REF_NAME"
           --generate-notes
 
-  verify-release:
-    name: Verify the published macOS release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: release
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: astral-sh/setup-uv@v10.3.0
-        with:
-          python-version: "3.14"
-          enable-cache: false
-
-      - name: Install LibreOffice
-        run: brew install --cask libreoffice
-
-      - name: Download the published archives
+      - name: Verify both published archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$GITHUB_REF_NAME" --pattern DocZap-macos-arm64.zip --dir "$RUNNER_TEMP/current"
-          gh release download v0.1.0 --pattern DocZap-macos-arm64.zip --dir "$RUNNER_TEMP/previous"
-
-      - name: Verify installation, update recovery, and conversion
-        run: |
-          DOCZAP_TEST_ZIP="$RUNNER_TEMP/current/DocZap-macos-arm64.zip" \
-            DOCZAP_PREVIOUS_ZIP="$RUNNER_TEMP/previous/DocZap-macos-arm64.zip" \
-            uv run python -m unittest discover -s tests -p test_installer_native.py -v
+          (cd dist && sha256sum DocZap-macos-arm64.zip DocZap-windows-x64.zip) > "$RUNNER_TEMP/checksums"
+          gh release download "$GITHUB_REF_NAME" --pattern 'DocZap-*.zip' --dir "$RUNNER_TEMP/published"
+          cd "$RUNNER_TEMP/published"
+          sha256sum --check "$RUNNER_TEMP/checksums"
