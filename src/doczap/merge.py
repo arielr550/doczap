@@ -11,13 +11,15 @@ copied here. Without it a hidden layer would show in the merged PDF.
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import DependencyError, PyPdfError
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NullObject
 
+from doczap.process import check_cancelled
 from doczap.utils.file_ops import (
     FileIdentity,
     validate_input_path,
@@ -34,7 +36,6 @@ def read_pdf(path: Path) -> PdfReader:
             try:
                 opened = reader.decrypt("")
             except DependencyError:
-                # AES needs a crypto library that DocZap does not bundle.
                 raise ValueError(
                     f"{path.name} is encrypted in a way DocZap cannot open. Remove the protection first."
                 ) from None
@@ -47,16 +48,41 @@ def read_pdf(path: Path) -> PdfReader:
     return reader
 
 
+def pdf_page_count(path: Path) -> int:
+    """Validate a PDF and return its page count."""
+    return len(read_pdf(path).pages)
+
+
 def check_destination(destination: Path, sources: list[Path], *, overwrite: bool) -> None:
     for source in sources:
         validate_output_path(destination, overwrite=overwrite, input_path=source)
 
 
+def _deref(value: object) -> object:
+    if value is None:
+        return None
+    obj = value.get_object() if hasattr(value, "get_object") else value
+    return None if isinstance(obj, NullObject) else obj
+
+
+def _array_items(
+    mapping: DictionaryObject,
+    key: str,
+    path: Path,
+    unsupported: Callable[[Path, str], ValueError],
+) -> list:
+    value = _deref(mapping.get(key))
+    if value is None:
+        return []
+    if not isinstance(value, ArrayObject):
+        raise unsupported(path, "has damaged layer settings")
+    return list(value)
+
+
 def layer_settings(path: Path, reader: PdfReader) -> DictionaryObject | None:
-    settings = reader.root_object.get("/OCProperties")
+    settings = _deref(reader.root_object.get("/OCProperties"))
     if settings is None:
         return None
-    settings = settings.get_object()
     if not isinstance(settings, DictionaryObject):
         raise ValueError(f"{path.name} has damaged layer settings, so DocZap cannot merge it.")
     return settings
@@ -78,31 +104,44 @@ def combine_layers(layered: list[tuple[Path, DictionaryObject]], writer: PdfWrit
     groups, off, order, radio, locked, auto = (ArrayObject() for _ in range(6))
     intents = set()
     for path, settings in layered:
-        if "/Configs" in settings:
-            raise unsupported(path, "has alternative layer configurations")
-        config = settings.get("/D", DictionaryObject()).get_object()
+        configs = _deref(settings.get("/Configs"))
+        if configs is not None:
+            if not isinstance(configs, ArrayObject):
+                raise unsupported(path, "has damaged layer settings")
+            if len(configs) > 0:
+                raise unsupported(path, "has alternative layer configurations")
+        raw_config = _deref(settings.get("/D"))
+        config = DictionaryObject() if raw_config is None else raw_config
         if not isinstance(config, DictionaryObject):
             raise unsupported(path, "has damaged layer settings")
-        intent = config.get("/Intent", NameObject("/View")).get_object()
-        intents.add(tuple(intent) if isinstance(intent, ArrayObject) else (intent,))
+        raw_intent = _deref(config.get("/Intent"))
+        if raw_intent is None:
+            intent_values: tuple[object, ...] = (NameObject("/View"),)
+        elif isinstance(raw_intent, ArrayObject):
+            intent_values = tuple(_deref(item) for item in raw_intent)
+        else:
+            intent_values = (raw_intent,)
+        intents.add(intent_values)
         if len(intents) > 1:
             raise unsupported(path, "uses a different layer intent")
 
-        own = list(settings.get("/OCGs", ArrayObject()).get_object())
-        base = config.get("/BaseState", "/ON")
+        own = _array_items(settings, "/OCGs", path, unsupported)
+        base = _deref(config.get("/BaseState"))
+        if base is None:
+            base = NameObject("/ON")
         if base == "/OFF":
             # Every layer starts hidden; only the /ON list is shown.
-            shown = list(config.get("/ON", ArrayObject()).get_object())
+            shown = _array_items(config, "/ON", path, unsupported)
             hidden = [group for group in own if group not in shown]
         elif base == "/ON":
-            hidden = list(config.get("/OFF", ArrayObject()).get_object())
+            hidden = _array_items(config, "/OFF", path, unsupported)
         else:
             raise unsupported(path, "has an unusual default layer state")
 
         groups.extend(group.clone(writer) for group in own)
         off.extend(group.clone(writer) for group in hidden)
         for target, key in ((order, "/Order"), (radio, "/RBGroups"), (locked, "/Locked"), (auto, "/AS")):
-            target.extend(item.clone(writer) for item in config.get(key, ArrayObject()).get_object())
+            target.extend(item.clone(writer) for item in _array_items(config, key, path, unsupported))
 
     config = DictionaryObject({NameObject("/BaseState"): NameObject("/ON"), NameObject("/OFF"): off})
     intent = intents.pop()
@@ -123,7 +162,7 @@ def copy_layers(sources: list[tuple[Path, PdfReader]], writer: PdfWriter) -> Non
         layered.append((path, settings))
         # Layers require PDF 1.5 or newer. A source can declare a newer version
         # in its catalog instead of its header, and append only uses the header.
-        version = reader.root_object.get("/Version")
+        version = _deref(reader.root_object.get("/Version"))
         if version not in ("/1.5", "/1.6", "/1.7", "/2.0"):
             version = "/1.5"
         writer.pdf_header = max(writer.pdf_header, f"%PDF-{version[1:]}")
@@ -143,11 +182,13 @@ def merge_pdfs(
     *,
     overwrite: bool = False,
     replace_only: FileIdentity | None = None,
+    cancel: threading.Event | None = None,
 ) -> int:
     """Write the pages of each source, in order, to destination. Returns the page count.
 
     replace_only limits overwrite to the existing file with that identity.
     """
+    check_cancelled(cancel)
     source_paths = [Path(source).expanduser().resolve() for source in sources]
     output = Path(destination).expanduser()
     # Keep the final component unresolved so validation can reject output symlinks.
@@ -161,21 +202,37 @@ def merge_pdfs(
     check_destination(output, source_paths, overwrite=overwrite)
 
     writer = PdfWriter()
-    readers = [(source, read_pdf(source)) for source in source_paths]
-    for _, reader in readers:
-        writer.append(reader)
-    copy_layers(readers, writer)
-    pages = len(writer.pages)
+    try:
+        readers: list[tuple[Path, PdfReader]] = []
+        for source in source_paths:
+            check_cancelled(cancel)
+            readers.append((source, read_pdf(source)))
+        for source, reader in readers:
+            check_cancelled(cancel)
+            try:
+                writer.append(reader)
+            except PyPdfError as exc:
+                raise ValueError(f"{source.name} is not a readable PDF ({exc}).") from exc
+        check_cancelled(cancel)
+        copy_layers(readers, writer)
+        pages = len(writer.pages)
 
-    # Stage beside the destination, then publish the complete file in one step,
-    # so a failure never leaves a half-written PDF or damages an existing one.
-    with tempfile.TemporaryDirectory(prefix=".doczap_", dir=output.parent) as temp_dir:
-        staged = Path(temp_dir) / output.name
-        with staged.open("wb") as staged_file:
-            writer.write(staged_file)
+        # Stage beside the destination, then publish the complete file in one step,
+        # so a failure never leaves a half-written PDF or damages an existing one.
+        with tempfile.TemporaryDirectory(prefix=".doczap_", dir=output.parent) as temp_dir:
+            staged = Path(temp_dir) / output.name
+            check_cancelled(cancel)
+            try:
+                with staged.open("wb") as staged_file:
+                    writer.write(staged_file)
+            except PyPdfError as exc:
+                raise ValueError(f"Could not write merged PDF ({exc}).") from exc
+            writer.close()
+            check_cancelled(cancel)
+            check_destination(output, source_paths, overwrite=overwrite)
+            save_pdf(
+                staged, output, input_path=source_paths[0], overwrite=overwrite, replace_only=replace_only
+            )
+    finally:
         writer.close()
-        check_destination(output, source_paths, overwrite=overwrite)
-        save_pdf(
-            staged, output, input_path=source_paths[0], overwrite=overwrite, replace_only=replace_only
-        )
     return pages

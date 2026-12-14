@@ -41,9 +41,15 @@ LANGUAGE_SETTINGS = ("Langpack-", "cjk_", "ctl_", "ctlseqcheck_")
 # The dictionaries (spelling and hyphenation) of a default English install.
 KEPT_EXTENSIONS = {"dict-en", "dict-es", "dict-fr"}
 PYTHON_NOTICES = PROJECT_ROOT / "licenses" / "python"
-# The Python packages inside the app, and the license file each one ships.
+# The Python packages inside the app, and the license files each one ships.
 # PyInstaller's bootloader and runtime hooks are part of every frozen app.
-BUNDLED_PACKAGES = {"pypdf": "LICENSE", "PyInstaller": "COPYING.txt"}
+BUNDLED_PACKAGES: dict[str, tuple[str, ...]] = {
+    "pypdf": ("LICENSE",),
+    "cryptography": ("LICENSE", "LICENSE.APACHE", "LICENSE.BSD"),
+    "cffi": ("LICENSE",),
+    "pycparser": ("LICENSE",),
+    "PyInstaller": ("COPYING.txt",),
+}
 
 
 def project_version() -> str:
@@ -90,12 +96,15 @@ def copy_license_notices(destination: Path) -> None:
     # uv-managed Python, with the libraries built into it (OpenSSL, SQLite, Tcl
     # and others), as listed by python-build-standalone.
     shutil.copytree(PYTHON_NOTICES, destination / "Python", ignore=shutil.ignore_patterns("SOURCE.txt"))
-    for component, filename in BUNDLED_PACKAGES.items():
+    for component, filenames in BUNDLED_PACKAGES.items():
         package = distribution(component)
-        notice = next(
-            path for path in package.files or () if path.parts[-2:] == ("licenses", filename)
-        )
-        shutil.copyfile(package.locate_file(notice), destination / f"{component}.txt")
+        parts = []
+        for filename in filenames:
+            notice = next(
+                path for path in package.files or () if path.parts[-2:] == ("licenses", filename)
+            )
+            parts.append(Path(package.locate_file(notice)).read_text(encoding="utf-8").rstrip())
+        (destination / f"{component}.txt").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
     missing = [name for name in notice_names() if not (destination / name).is_file()]
     if missing:
         raise RuntimeError(f"Missing license notices: {missing}")
@@ -152,7 +161,13 @@ def build_macos() -> Path:
                     "CFBundleTypeRole": "Viewer",
                     "LSHandlerRank": "Alternate",
                     "LSItemContentTypes": ["org.openxmlformats.wordprocessingml.document"],
-                }
+                },
+                {
+                    "CFBundleTypeName": "PDF Document",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                    "LSItemContentTypes": ["com.adobe.pdf"],
+                },
             ],
         }
     )

@@ -51,9 +51,7 @@ def validate_output_path(
     if input_path is not None and output_path.samefile(input_path):
         raise ValueError(f"Output refers to the source document: {output_path}")
     if not overwrite:
-        raise FileExistsError(
-            f"Output file already exists: {output_path}. Use --overwrite to replace it."
-        )
+        raise FileExistsError(f"Output file already exists: {output_path}.")
 
 
 def ensure_supported_input(input_path: Path) -> None:

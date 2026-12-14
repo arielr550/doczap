@@ -33,13 +33,23 @@ def renderer_environment(env: dict[str, str]) -> dict[str, str]:
     # to LibreOffice, which ships or installs its own libraries.
     bundle = getattr(sys, "_MEIPASS", None)
     if bundle:
+        bundle_root = os.path.normcase(os.path.abspath(str(bundle)))
+        bundle_prefix = bundle_root + os.sep
         for key in ("PATH", "DYLD_LIBRARY_PATH"):
             if key in env:
-                env[key] = os.pathsep.join(
-                    item for item in env[key].split(os.pathsep)
-                    if item and not os.path.abspath(item).startswith(str(bundle) + os.sep)
-                    and os.path.abspath(item) != str(bundle)
-                )
+                filtered = [
+                    item
+                    for item in env[key].split(os.pathsep)
+                    if item
+                    and not os.path.normcase(os.path.abspath(item)).startswith(bundle_prefix)
+                    and os.path.normcase(os.path.abspath(item)) != bundle_root
+                ]
+                if filtered:
+                    env[key] = os.pathsep.join(filtered)
+                elif key == "DYLD_LIBRARY_PATH":
+                    env.pop(key, None)
+                else:
+                    env[key] = ""
     return env
 
 

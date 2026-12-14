@@ -1,5 +1,5 @@
 import sys
 
-from doczap.cli import main
+from doczap.desktop import main
 
 sys.exit(main())

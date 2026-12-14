@@ -1,8 +1,8 @@
 # Third-party notices
 
 `scripts/build_app.py` copies these into each packaged app's `Licenses` folder,
-together with DocZap's own license and those of pypdf and PyInstaller, which it
-takes from the installed packages.
+together with DocZap's own license and those of pypdf, cryptography, cffi,
+pycparser, and PyInstaller, which it takes from the installed packages.
 
 - `python/`: CPython and the libraries built into uv-managed Python (OpenSSL,
   SQLite, Tcl, zlib and others), taken by `scripts/update_python_notices.py`

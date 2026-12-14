@@ -4,23 +4,13 @@
 
 Install [uv](https://docs.astral.sh/uv/) and the latest
 [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/) for
-DOCX conversion. From a clone, install the locked dependencies, then run DocZap.
+DOCX conversion. From a clone, install the locked dependencies, then open
+DocZap (use uv-managed Python on macOS to get Tk).
 
 ```sh
 uv sync --locked
-uv run --offline doczap report.docx
+uv run --managed-python --offline python -m doczap
 ```
-
-The CLI saves beside the DOCX by default. Pass a second path to choose the output
-and add `--overwrite` to authorize replacing an existing PDF.
-
-The packaged app also supports `--convert` followed by the same arguments.
-
-```sh
-/Applications/DocZap.app/Contents/MacOS/DocZap --convert report.docx
-```
-
-On Windows, use `DocZap.exe --convert report.docx`.
 
 ## Develop and test
 
@@ -29,8 +19,7 @@ uv run --offline python -m unittest discover -s tests
 ```
 
 LibreOffice and a working Tk display are needed for integration and desktop tests,
-respectively. Use uv-managed Python on macOS to get Tk. To open the source app,
-run `uv run --managed-python python -m doczap.desktop`.
+respectively.
 
 Use synthetic fixtures. Keep personal documents, `.env` files, and credentials out
 of commits and public issue reports; `.gitignore` excludes DOCX, PDF, and `.env`

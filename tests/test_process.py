@@ -198,23 +198,21 @@ class EnvironmentTests(unittest.TestCase):
         with patch.object(sys, "frozen", True, create=True), patch.object(sys, "_MEIPASS", bundle, create=True):
             clean = renderer_environment(env)
         self.assertEqual(clean["PATH"], custom)
-        self.assertEqual(clean["DYLD_LIBRARY_PATH"], "")
+        self.assertNotIn("DYLD_LIBRARY_PATH", clean)
 
 
 @unittest.skipIf(sys.platform == "win32", "POSIX process groups")
 class ProcessGroupStateTests(unittest.TestCase):
-    def test_permission_error_for_exited_group_is_not_a_cleanup_failure(self) -> None:
+    def test_permission_error_distinguishes_exited_and_live_groups(self) -> None:
         process = Mock(pid=123)
-        snapshot = subprocess.CompletedProcess([], 0, "123 Z\n456 S\n", "")
+        exited = subprocess.CompletedProcess([], 0, "123 Z\n456 S\n", "")
         with patch("doczap.process.os.killpg", side_effect=PermissionError()), patch(
-            "doczap.process.subprocess.run", return_value=snapshot
+            "doczap.process.subprocess.run", return_value=exited
         ):
             self.assertTrue(_wait_group(process, 0.1))
 
-    def test_permission_error_does_not_hide_a_live_descendant(self) -> None:
-        process = Mock(pid=123)
-        snapshot = subprocess.CompletedProcess([], 0, "123 Z\n123 S\n", "")
+        live = subprocess.CompletedProcess([], 0, "123 Z\n123 S\n", "")
         with patch("doczap.process.os.killpg", side_effect=PermissionError()), patch(
-            "doczap.process.subprocess.run", return_value=snapshot
+            "doczap.process.subprocess.run", return_value=live
         ):
             self.assertFalse(_wait_group(process, 0.05))

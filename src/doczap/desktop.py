@@ -12,10 +12,11 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
 from doczap import system
-from doczap.batch import Job, Result, format_summary, plan_jobs, plural, run_jobs
+from doczap.batch import Job, Result, format_summary, output_key, plan_jobs, plural, run_jobs
 from doczap.converters.libreoffice import find_soffice
-from doczap.merge import merge_pdfs
-from doczap.utils.file_ops import SUPPORTED_INPUTS, FileIdentity, file_identity
+from doczap.merge import merge_pdfs, pdf_page_count
+from doczap.process import ConversionCancelled
+from doczap.utils.file_ops import SUPPORTED_INPUTS, FileIdentity, file_identity, validate_output_path
 
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.png"
 LIBREOFFICE_DOWNLOAD_URL = "https://www.libreoffice.org/download/download-libreoffice/"
@@ -45,10 +46,12 @@ class App:
         self.folder_label = tk.StringVar(value="No folder chosen")
         self.status = tk.StringVar(value=EMPTY_HINT)
         self.pdfs: list[Path] = []
+        self.pdf_pages: dict[Path, int] = {}
         self.merge_status = tk.StringVar(value=MERGE_HINT)
         self.merged_output: Path | None = None
         self.events: queue.Queue[tuple] = queue.Queue()
         self.busy = False
+        self.active_task: str | None = None
         self.closing = False
         self.cancel = threading.Event()
         self.worker: threading.Thread | None = None
@@ -129,31 +132,34 @@ class App:
         files = list(files)
         pdfs = [name for name in files if Path(name).suffix.lower() == ".pdf"]
         documents = [name for name in files if name not in pdfs]
+        before = len(self.sources)
         self.add_files(documents)
+        added_documents = len(self.sources) - before
         if pdfs:
             self.add_pdfs(pdfs)
-            if not documents:
+            if added_documents == 0:
                 self.notebook.select(1)
 
     def build_convert(self, page: ttk.Frame) -> None:
         heading_font = self.heading_font
         page.columnconfigure(0, weight=1)
         row = 0
-        if find_soffice() is None:
-            notice = ttk.Frame(page)
-            notice.grid(row=row, column=0, sticky="ew", pady=(0, 16))
-            notice.columnconfigure(0, weight=1)
-            ttk.Label(
-                notice,
-                text="LibreOffice is not installed. DocZap uses it to lay out your documents.",
-                wraplength=380,
-            ).grid(row=0, column=0, sticky="w")
-            ttk.Button(
-                notice,
-                text="Download LibreOffice",
-                command=lambda: webbrowser.open(LIBREOFFICE_DOWNLOAD_URL),
-            ).grid(row=0, column=1, padx=(12, 0))
-            row += 1
+        self.libreoffice_notice = ttk.Frame(page)
+        self.libreoffice_notice.grid(row=row, column=0, sticky="ew", pady=(0, 16))
+        self.libreoffice_notice.columnconfigure(0, weight=1)
+        ttk.Label(
+            self.libreoffice_notice,
+            text="LibreOffice is not installed. DocZap uses it to lay out your documents.",
+            wraplength=380,
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            self.libreoffice_notice,
+            text="Download LibreOffice",
+            command=lambda: webbrowser.open(LIBREOFFICE_DOWNLOAD_URL),
+        ).grid(row=0, column=1, padx=(12, 0))
+        if find_soffice() is not None:
+            self.libreoffice_notice.grid_remove()
+        row += 1
 
         ttk.Label(page, text="Documents", font=heading_font).grid(row=row, column=0, sticky="w")
         list_frame = ttk.Frame(page)
@@ -235,12 +241,14 @@ class App:
         list_frame.columnconfigure(0, weight=1)
         list_frame.rowconfigure(0, weight=1)
         self.merge_tree = ttk.Treeview(
-            list_frame, columns=("name", "folder"), show="headings", height=6, selectmode="extended"
+            list_frame, columns=("name", "pages", "folder"), show="headings", height=6, selectmode="extended"
         )
         self.merge_tree.heading("name", text="Name", anchor="w")
+        self.merge_tree.heading("pages", text="Pages", anchor="e")
         self.merge_tree.heading("folder", text="Folder", anchor="w")
-        self.merge_tree.column("name", width=200, anchor="w")
-        self.merge_tree.column("folder", width=280, anchor="w")
+        self.merge_tree.column("name", width=190, anchor="w")
+        self.merge_tree.column("pages", width=60, anchor="e", stretch=False)
+        self.merge_tree.column("folder", width=230, anchor="w")
         self.merge_tree.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.merge_tree.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
@@ -352,6 +360,15 @@ class App:
     def convert(self) -> None:
         if self.busy or not self.sources:
             return
+        if find_soffice() is None:
+            self.libreoffice_notice.grid()
+            messagebox.showerror(
+                "LibreOffice not found",
+                "Install LibreOffice to convert Word documents to PDF. Merging PDFs does not need it.",
+                parent=self.root,
+            )
+            return
+        self.libreoffice_notice.grid_remove()
         output_dir = self.chosen_output_dir()
         if output_dir is not None and not output_dir.is_dir():
             messagebox.showerror(
@@ -368,7 +385,13 @@ class App:
         except OSError as exc:
             messagebox.showerror("Could not check output files", str(exc), parent=self.root)
             return
-        existing = [job for job in jobs if job.replace_only is not None]
+        seen_outputs: set[str] = set()
+        existing: list[Job] = []
+        for job in jobs:
+            key = output_key(job.output)
+            if job.replace_only is not None and key not in seen_outputs:
+                seen_outputs.add(key)
+                existing.append(job)
         skipped = 0
         if existing:
             replace = self.ask_replace(existing)
@@ -382,6 +405,7 @@ class App:
             return
 
         self.set_busy(True)
+        self.active_task = "convert"
         self.progress.grid()
         self.started = 0
         self.progress.configure(maximum=len(jobs), value=0)
@@ -475,15 +499,29 @@ class App:
         if self.busy:
             return
         added = ignored = 0
+        unreadable: list[str] = []
         for name in files:
             path = Path(name).expanduser().resolve()
             if path.suffix.lower() != ".pdf" or not path.is_file():
                 ignored += 1
             elif path not in self.pdfs:
+                try:
+                    pages = pdf_page_count(path)
+                except ValueError as exc:
+                    unreadable.append(str(exc))
+                    continue
                 self.pdfs.append(path)
+                self.pdf_pages[path] = pages
                 added += 1
         self.refresh_merge_list()
-        if ignored:
+        if unreadable:
+            self.merge_status.set(self.merge_hint())
+            messagebox.showerror(
+                "Some PDFs could not be added",
+                "\n\n".join(unreadable),
+                parent=self.root,
+            )
+        elif ignored:
             kind = "is not a PDF" if ignored == 1 else "are not PDFs"
             self.merge_status.set(f"Ignored {plural(ignored, 'file')} that {kind}.")
         elif added:
@@ -492,13 +530,18 @@ class App:
     def merge_hint(self) -> str:
         if not self.pdfs:
             return MERGE_HINT
-        return "Add at least one more PDF." if len(self.pdfs) == 1 else ""
+        total = sum(self.pdf_pages.get(path, 0) for path in self.pdfs)
+        if len(self.pdfs) == 1:
+            return f"1 PDF ({plural(total, 'page')}). Add at least one more PDF."
+        return f"{len(self.pdfs)} PDFs ({plural(total, 'page')} total)."
 
     def remove_selected_pdfs(self) -> None:
         if self.busy:
             return
         selected = {Path(item) for item in self.merge_tree.selection()}
         self.pdfs = [path for path in self.pdfs if path not in selected]
+        for path in selected:
+            self.pdf_pages.pop(path, None)
         self.refresh_merge_list()
         self.merge_status.set(self.merge_hint())
 
@@ -515,11 +558,18 @@ class App:
         self.refresh_merge_list()
         self.merge_tree.selection_set([str(path) for path in selected])
         self.merge_tree.see(str(selected[0]))
+        self.update_controls()
 
     def refresh_merge_list(self) -> None:
         self.merge_tree.delete(*self.merge_tree.get_children())
         for path in self.pdfs:
-            self.merge_tree.insert("", "end", iid=str(path), values=(path.name, display_folder(path.parent)))
+            pages = self.pdf_pages.get(path)
+            self.merge_tree.insert(
+                "",
+                "end",
+                iid=str(path),
+                values=(path.name, "" if pages is None else str(pages), display_folder(path.parent)),
+            )
         self.update_controls()
 
     def merge(self) -> None:
@@ -539,20 +589,29 @@ class App:
         )
         if not name:
             return
-        output = Path(name)
-        if output.suffix.lower() != ".pdf":
-            output = output.with_name(f"{output.name}.pdf")
-        output = output.parent.resolve() / output.name
-        if output.resolve() in self.pdfs:
-            messagebox.showerror(
-                "Choose another name",
-                f"{output.name} is one of the PDFs being merged. Save the merged PDF under another name.",
-                parent=self.root,
-            )
+        try:
+            output = Path(name)
+            if output.suffix.lower() != ".pdf":
+                output = output.with_name(f"{output.name}.pdf")
+            output = output.parent.resolve() / output.name
+            for source in self.pdfs:
+                validate_output_path(output, overwrite=True, input_path=source)
+            # Consent covers only the file the user was asked about. A file that
+            # appears later is never replaced, and one that changes is kept.
+            existing = file_identity(output)
+        except ValueError as exc:
+            if "source document" in str(exc):
+                messagebox.showerror(
+                    "Choose another name",
+                    f"{output.name} is one of the PDFs being merged. Save the merged PDF under another name.",
+                    parent=self.root,
+                )
+            else:
+                messagebox.showerror("Cannot save here", str(exc), parent=self.root)
             return
-        # Consent covers only the file the user was asked about. A file that
-        # appears later is never replaced, and one that changes is kept.
-        existing = file_identity(output)
+        except OSError as exc:
+            messagebox.showerror("Could not check output file", str(exc), parent=self.root)
+            return
         if existing is not None and not messagebox.askyesno(
             "Replace existing PDF?",
             f"{output.name} already exists.",
@@ -564,6 +623,8 @@ class App:
             return
 
         self.set_busy(True)
+        self.active_task = "merge"
+        self.cancel.clear()
         self.merge_status.set(f"Merging {plural(len(self.pdfs), 'PDF')}…")
         self.worker = threading.Thread(target=self.merge_work, args=(list(self.pdfs), output, existing))
         self.worker.start()
@@ -572,7 +633,11 @@ class App:
     def merge_work(self, pdfs: list[Path], output: Path, replace: FileIdentity | None) -> None:
         # Runs on a background thread, so it only talks to the window through the queue.
         try:
-            pages = merge_pdfs(pdfs, output, overwrite=replace is not None, replace_only=replace)
+            pages = merge_pdfs(
+                pdfs, output, overwrite=replace is not None, replace_only=replace, cancel=self.cancel
+            )
+        except ConversionCancelled:
+            self.events.put(("merge cancelled",))
         except FileExistsError:
             message = (
                 f"{output.name} was created or changed while DocZap was merging, so it was "
@@ -589,10 +654,13 @@ class App:
         if event[0] == "merged":
             output, pages = event[1], event[2]
             self.pdfs = []
+            self.pdf_pages.clear()
             self.refresh_merge_list()
             self.merge_status.set(f"Created {output.name} ({plural(pages, 'page')}).")
             self.merged_output = output
             self.merge_reveal_button.grid()
+        elif event[0] == "merge cancelled":
+            self.merge_status.set("Merge cancelled.")
         else:
             self.merge_status.set("The PDFs were not merged.")
             messagebox.showerror("The PDFs were not merged", event[1], parent=self.root)
@@ -610,6 +678,7 @@ class App:
             self.merge_reveal_button.grid_remove()
             self.root.configure(cursor="watch")
         else:
+            self.active_task = None
             self.progress.grid_remove()
             self.root.configure(cursor="")
         self.update_controls()
@@ -630,11 +699,13 @@ class App:
         # On macOS a default button stays blue even when disabled.
         self.convert_button.configure(default="active" if can_convert else "normal")
 
-        has_pdf_selection = bool(self.merge_tree.selection())
+        selected_pdfs = self.merge_tree.selection()
+        has_pdf_selection = bool(selected_pdfs)
+        positions = sorted(self.pdfs.index(Path(item)) for item in selected_pdfs if Path(item) in self.pdfs)
         enable(self.add_pdfs_button, idle)
         enable(self.remove_pdfs_button, idle and has_pdf_selection)
-        enable(self.move_up_button, idle and has_pdf_selection)
-        enable(self.move_down_button, idle and has_pdf_selection)
+        enable(self.move_up_button, idle and bool(positions) and positions[0] > 0)
+        enable(self.move_down_button, idle and bool(positions) and positions[-1] < len(self.pdfs) - 1)
         can_merge = idle and len(self.pdfs) >= 2
         enable(self.merge_button, can_merge)
         self.merge_button.configure(default="active" if can_merge else "normal")
@@ -660,27 +731,37 @@ class App:
         if self.busy:
             self.closing = True
             self.cancel.set()
-            self.status.set("Stopping conversion…")
+            if self.active_task == "merge":
+                self.merge_status.set("Stopping merge…")
+            else:
+                self.status.set("Stopping conversion…")
             # The existing poll callback takes over shutdown.
             return
         self.root.destroy()
 
 
 def main() -> int:
-    # The frozen app can convert without opening a window. CI uses this same
-    # entry point to verify the renderer and its environment inside each bundle.
-    if sys.argv[1:2] == ["--convert"]:
-        from doczap.cli import main as convert_main
+    # Not user features: CI converts and merges real files through each frozen
+    # bundle to check LibreOffice, pypdf, and crypto without opening a window.
+    if sys.argv[1:2] == ["--check-convert"] and len(sys.argv) in (4, 5):
+        from doczap.conversion import convert_document
 
-        return convert_main(sys.argv[2:])
-    # Not a user feature: CI merges real PDFs through each frozen bundle to check
-    # that it loads pypdf as the Merge PDFs tab does. It never replaces a file.
+        overwrite = sys.argv[4:5] == ["--overwrite"]
+        if len(sys.argv) == 5 and not overwrite:
+            return 1
+        try:
+            convert_document(sys.argv[2], sys.argv[3], overwrite=overwrite)
+        except Exception as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        return 0
     if sys.argv[1:2] == ["--check-merge"] and len(sys.argv) >= 5:
         from doczap.merge import merge_pdfs
 
         try:
             merge_pdfs(sys.argv[3:], sys.argv[2])
-        except Exception:
+        except Exception as exc:
+            print(exc, file=sys.stderr)
             return 1
         return 0
     # macOS passes a -psn_ process serial number when an app is opened from Finder.

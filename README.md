@@ -42,7 +42,6 @@ your DocZap version, operating system, and the steps to reproduce the problem.
 Use sample files you can share publicly. Before pasting logs or error messages,
 replace file names, folder paths, and document text you would not publish.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for command-line use, source builds,
-and tests. DocZap is available under the [MIT License](LICENSE). Notices for
+See [CONTRIBUTING.md](CONTRIBUTING.md) for source builds and tests. DocZap is available under the [MIT License](LICENSE). Notices for
 the bundled third-party software are in the app's `Licenses` folder (inside
 `DocZap.app/Contents/Resources` on macOS).

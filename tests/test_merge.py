@@ -3,31 +3,40 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PdfReadError
 from pypdf.generic import (
     ArrayObject,
     DecodedStreamObject,
     DictionaryObject,
     NameObject,
+    NullObject,
     TextStringObject,
 )
 
-from doczap.merge import merge_pdfs
+from doczap.merge import merge_pdfs, pdf_page_count
+from doczap.process import ConversionCancelled
 from doczap.utils.file_ops import file_identity
 
 
 def write_pdf(
-    path: Path, *widths: int, password: str | None = None, owner_password: str | None = None
+    path: Path,
+    *widths: int,
+    password: str | None = None,
+    owner_password: str | None = None,
+    algorithm: str = "RC4-128",
 ) -> Path:
     """A PDF with one blank page per width, so page order can be read back."""
     writer = PdfWriter()
     for width in widths:
         writer.add_blank_page(width=width, height=100)
     if password is not None:
-        writer.encrypt(password, owner_password, algorithm="RC4-128")
+        writer.encrypt(password, owner_password, algorithm=algorithm)
     with path.open("wb") as file:
         writer.write(file)
     return path
@@ -125,9 +134,17 @@ class MergeTests(unittest.TestCase):
         merge_pdfs([self.first, self.second], self.output, overwrite=True)
         self.assertEqual(page_widths(self.output), [100, 110, 200])
 
-    def test_output_cannot_be_one_of_the_sources(self) -> None:
+    def test_invalid_inputs_and_destination_are_rejected(self) -> None:
         original = self.first.read_bytes()
+        notes = self.folder / "notes.txt"
+        notes.write_text("hello")
 
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            merge_pdfs([self.first], self.output)
+        with self.assertRaisesRegex(ValueError, "notes.txt is not a PDF"):
+            merge_pdfs([self.first, notes], self.output)
+        with self.assertRaisesRegex(ValueError, "must be a .pdf"):
+            merge_pdfs([self.first, self.second], self.folder / "merged.txt")
         with self.assertRaisesRegex(ValueError, "source document"):
             merge_pdfs([self.first, self.second], self.first, overwrite=True)
         self.assertEqual(self.first.read_bytes(), original)
@@ -145,35 +162,61 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"old")
         self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".doczap_")])
 
-    def test_password_protected_pdf_is_reported(self) -> None:
-        locked = write_pdf(self.folder / "locked.pdf", 100, password="secret")
-
-        with self.assertRaisesRegex(ValueError, "locked.pdf is password-protected"):
-            merge_pdfs([self.first, locked], self.output)
-        self.assertFalse(self.output.exists())
+    def test_password_protected_pdfs_are_reported(self) -> None:
+        for algorithm in ("RC4-128", "AES-256"):
+            with self.subTest(algorithm=algorithm):
+                locked = write_pdf(
+                    self.folder / f"locked-{algorithm}.pdf", 100, password="secret", algorithm=algorithm
+                )
+                with self.assertRaisesRegex(ValueError, f"locked-{algorithm}.pdf is password-protected"):
+                    merge_pdfs([self.first, locked], self.output)
+                self.assertFalse(self.output.exists())
 
     def test_pdf_restricted_only_by_an_owner_password_is_merged(self) -> None:
-        restricted = write_pdf(self.folder / "restricted.pdf", 400, password="", owner_password="owner")
+        for algorithm in ("RC4-128", "AES-128", "AES-256"):
+            with self.subTest(algorithm=algorithm):
+                restricted = write_pdf(
+                    self.folder / f"restricted-{algorithm}.pdf",
+                    400,
+                    password="",
+                    owner_password="owner",
+                    algorithm=algorithm,
+                )
+                out = self.folder / f"merged-{algorithm}.pdf"
+                merge_pdfs([self.first, restricted], out)
+                self.assertEqual(page_widths(out), [100, 110, 400])
 
-        merge_pdfs([self.first, restricted], self.output)
+    def test_pdf_page_count_returns_pages_and_validates(self) -> None:
+        self.assertEqual(pdf_page_count(self.first), 2)
+        broken = self.folder / "broken-count.pdf"
+        broken.write_bytes(b"not a pdf")
+        with self.assertRaisesRegex(ValueError, "not a readable PDF"), self.assertLogs("pypdf", level="WARNING"):
+            pdf_page_count(broken)
 
-        self.assertEqual(page_widths(self.output), [100, 110, 400])
+    def test_cancelled_merge_does_not_write_or_replace(self) -> None:
+        self.output.write_bytes(b"old")
+        cancel = threading.Event()
+        cancel.set()
 
-    def test_needs_two_pdfs(self) -> None:
-        with self.assertRaisesRegex(ValueError, "at least two"):
-            merge_pdfs([self.first], self.output)
+        with self.assertRaises(ConversionCancelled):
+            merge_pdfs([self.first, self.second], self.output, overwrite=True, cancel=cancel)
+        self.assertEqual(self.output.read_bytes(), b"old")
 
-    def test_rejects_files_that_are_not_pdfs(self) -> None:
-        notes = self.folder / "notes.txt"
-        notes.write_text("hello")
+        cancel.clear()
 
-        with self.assertRaisesRegex(ValueError, "notes.txt is not a PDF"):
-            merge_pdfs([self.first, notes], self.output)
+        def cancel_during_append(self_writer, reader):
+            cancel.set()
 
-    def test_output_must_be_a_pdf(self) -> None:
-        with self.assertRaisesRegex(ValueError, "must be a .pdf"):
-            merge_pdfs([self.first, self.second], self.folder / "merged.txt")
+        with patch("doczap.merge.PdfWriter.append", cancel_during_append):
+            with self.assertRaises(ConversionCancelled):
+                merge_pdfs([self.first, self.second], self.output, overwrite=True, cancel=cancel)
+        self.assertEqual(self.output.read_bytes(), b"old")
+        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".doczap_")])
 
+    def test_pypdf_error_during_append_names_the_source_file(self) -> None:
+        with patch("doczap.merge.PdfWriter.append", side_effect=PdfReadError("corrupt stream")):
+            with self.assertRaisesRegex(ValueError, "first.pdf is not a readable PDF"):
+                merge_pdfs([self.first, self.second], self.output)
 
     def test_consent_covers_only_the_file_it_was_given_for(self) -> None:
         self.output.write_bytes(b"old")
@@ -259,6 +302,62 @@ class LayerTests(unittest.TestCase):
             merge_pdfs([hidden, complex_layers], self.output, overwrite=True)
         self.assertEqual(self.output.read_bytes(), b"old")
         self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".doczap_")])
+
+    def test_layer_null_entries_empty_configs_and_indirect_values_merge(self) -> None:
+        sources = []
+        for idx, hidden in enumerate((True, False)):
+            path = self.folder / f"indirect-{idx}.pdf"
+            writer = PdfWriter()
+            page = writer.add_blank_page(width=100 + idx * 10, height=100)
+            writer.pdf_header = "%PDF-1.4"
+            writer.root_object[NameObject("/Version")] = writer._add_object(NameObject("/1.7"))
+            layer = writer._add_object(
+                DictionaryObject({NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject("Secret")})
+            )
+            page[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/Properties"): DictionaryObject({NameObject("/Secret"): layer})}
+            )
+            config = DictionaryObject(
+                {
+                    NameObject("/BaseState"): writer._add_object(NameObject("/OFF")),
+                    NameObject("/ON"): ArrayObject([] if hidden else [layer]),
+                    NameObject("/OFF"): NullObject(),
+                    NameObject("/Order"): NullObject(),
+                }
+            )
+            writer.root_object[NameObject("/OCProperties")] = DictionaryObject(
+                {
+                    NameObject("/OCGs"): ArrayObject([layer]),
+                    NameObject("/D"): config,
+                    NameObject("/Configs"): ArrayObject(),
+                }
+            )
+            with path.open("wb") as file:
+                writer.write(file)
+            sources.append(path)
+
+        merge_pdfs(sources, self.output)
+
+        self.assertEqual(PdfReader(self.output).pdf_header, "%PDF-1.7")
+        self.assertEqual(hidden_layers(self.output), [True, False])
+
+    def test_corrupt_layer_array_raises_value_error(self) -> None:
+        good = write_layered_pdf(self.folder / "good.pdf", 100, hidden=True)
+        broken = self.folder / "broken-layers.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(width=100, height=100)
+        layer = writer._add_object(
+            DictionaryObject({NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject("L")})
+        )
+        config = DictionaryObject({NameObject("/OFF"): NameObject("/NotAnArray")})
+        writer.root_object[NameObject("/OCProperties")] = DictionaryObject(
+            {NameObject("/OCGs"): ArrayObject([layer]), NameObject("/D"): config}
+        )
+        with broken.open("wb") as file:
+            writer.write(file)
+
+        with self.assertRaisesRegex(ValueError, "broken-layers.pdf has damaged layer settings"):
+            merge_pdfs([good, broken], self.output)
 
 
 if __name__ == "__main__":
