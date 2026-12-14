@@ -18,6 +18,18 @@ launch shows a warning:
 - **Windows:** if "Windows protected your PC" appears, choose **More info**, then
   **Run anyway**.
 
+## Update DocZap on macOS
+
+On a Mac with Apple silicon, quit DocZap and run this command in Terminal.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/arielr550/doczap/main/install.sh | sh
+```
+
+The [installer](install.sh) replaces DocZap in `/Applications` with the latest
+release. If you can't write to that folder, it installs the app in
+`~/Applications` instead.
+
 ## Use DocZap
 
 - **Convert to PDF** — Add one or more `.docx` files, choose where to save the
