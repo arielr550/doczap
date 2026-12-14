@@ -45,12 +45,16 @@ others because the bundled notices describe that Python. To change it, run
 
 Both builds write archives to `dist/`, with third-party notices in each app's
 `Licenses` folder. CI checks the notices, the macOS signature, and a real
-conversion and merge through each packaged app. On pull requests, the archives
-are kept as workflow artifacts for 14 days.
+conversion and merge through each packaged app. Pull requests test Python 3.10
+on Linux and 3.14.10 on Linux, macOS and Windows. CI keeps the app archives
+for seven days. Pushes to main run only the Linux tests on 3.14.10.
+Changes limited to top-level Markdown files skip these checks.
 
 ## Release
 
 Update the version in `pyproject.toml` and regenerate the lockfile. After merging,
 tag the release commit with the matching version, such as `v0.2.2`, and push that
-tag. CI runs the tests, publishes the macOS and Windows archives to GitHub
-Releases, and verifies installation and update recovery on macOS.
+tag. CI validates the tag before running the full test matrix and checking
+macOS installation and update recovery. After publishing both archives to
+GitHub Releases, CI downloads them and compares their SHA-256 checksums
+with the tested archives.

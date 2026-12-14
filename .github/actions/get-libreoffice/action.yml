@@ -1,0 +1,22 @@
+name: Get LibreOffice for Windows
+description: Cache and verify the pinned x64 installer for testing and packaging.
+runs:
+  using: composite
+  steps:
+    - name: Cache the LibreOffice installer
+      id: libreoffice-cache
+      uses: actions/cache@v6
+      with:
+        path: libreoffice.msi
+        key: libreoffice-${{ env.LIBREOFFICE_BUILD }}-win-x64
+
+    - name: Download the LibreOffice installer
+      if: steps.libreoffice-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: >
+        curl -fsSL -o libreoffice.msi
+        "https://downloadarchive.documentfoundation.org/libreoffice/old/${LIBREOFFICE_BUILD}/win/x86_64/LibreOffice_${LIBREOFFICE_BUILD}_Win_x86-64.msi"
+
+    - name: Verify the installer
+      shell: bash
+      run: echo "${LIBREOFFICE_SHA256}  libreoffice.msi" | sha256sum --check
