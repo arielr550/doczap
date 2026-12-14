@@ -114,43 +114,24 @@ exec "$REAL_MV" "$@"
         self.assertEqual((self.app / "version").read_text(), "new")
         self.assert_clean()
 
-    def test_failed_download_preserves_installed_app(self) -> None:
-        self.existing_app()
-        self.tool("curl", "exit 1")
-        self.assert_preserved(self.run_installer())
-
-    def test_failed_extraction_preserves_installed_app(self) -> None:
-        self.existing_app()
-        self.tool("ditto", "exit 1")
-        self.assert_preserved(self.run_installer())
-
-    def test_missing_bundle_preserves_installed_app(self) -> None:
-        self.existing_app()
-        self.tool("ditto", ":")
-        self.assert_preserved(self.run_installer())
-
-    def test_missing_executable_preserves_installed_app(self) -> None:
-        self.existing_app()
-        (self.new_app / "Contents" / "MacOS" / "DocZap").unlink()
-        self.assert_preserved(self.run_installer())
-
-    def test_non_executable_bundle_preserves_installed_app(self) -> None:
-        self.existing_app()
-        (self.new_app / "Contents" / "MacOS" / "DocZap").chmod(0o644)
-        self.assert_preserved(self.run_installer())
-
-    def test_invalid_plist_preserves_installed_app(self) -> None:
-        self.existing_app()
-        self.tool("plutil", "exit 1")
-        self.assert_preserved(self.run_installer())
-
-    def test_unexpected_executable_preserves_installed_app(self) -> None:
-        self.existing_app()
-        self.assert_preserved(self.run_installer(BUNDLE_EXECUTABLE="OtherApp"))
-
-    def test_invalid_signature_preserves_installed_app(self) -> None:
-        self.existing_app()
-        self.assert_preserved(self.run_installer(BAD_SIGNATURE="1"))
+    def test_validation_and_download_failures_preserve_installed_app(self) -> None:
+        cases = [
+            ("failed download", lambda: self.tool("curl", "exit 1"), {}),
+            ("failed extraction", lambda: self.tool("ditto", "exit 1"), {}),
+            ("missing bundle", lambda: self.tool("ditto", ":"), {}),
+            ("missing executable", lambda: (self.new_app / "Contents" / "MacOS" / "DocZap").unlink(), {}),
+            ("non-executable binary", lambda: (self.new_app / "Contents" / "MacOS" / "DocZap").chmod(0o644), {}),
+            ("invalid plist", lambda: self.tool("plutil", "exit 1"), {}),
+            ("unexpected executable", lambda: None, {"BUNDLE_EXECUTABLE": "OtherApp"}),
+            ("invalid signature", lambda: None, {"BAD_SIGNATURE": "1"}),
+            ("failed staging", lambda: self.tool("mktemp", 'echo "Permission denied" >&2; exit 1'), {}),
+        ]
+        for label, break_it, extra_env in cases:
+            with self.subTest(case=label):
+                self.setUp()
+                self.existing_app()
+                break_it()
+                self.assert_preserved(self.run_installer(**extra_env))
 
     def test_failed_final_move_restores_installed_app(self) -> None:
         self.existing_app()
@@ -171,34 +152,32 @@ exec "$REAL_MV" "$@"
         self.assertIn(str(backups[0]), result.stderr)
         self.assertFalse((self.apps / ".doczap-install.lock").exists())
 
-    def test_failed_staging_preserves_installed_app(self) -> None:
-        self.existing_app()
-        self.tool("mktemp", 'echo "Permission denied" >&2; exit 1')
-        self.assert_preserved(self.run_installer())
+    def test_destination_guards_and_lock_are_preserved(self) -> None:
+        with self.subTest("symlink destination"):
+            other = self.root / "Other.app"
+            other.mkdir()
+            (other / "version").write_text("other")
+            self.app.symlink_to(other, target_is_directory=True)
+            result = self.run_installer()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(self.app.is_symlink())
+            self.assertEqual((other / "version").read_text(), "other")
+            self.assert_clean()
 
-    def test_symlink_destination_is_rejected(self) -> None:
-        other = self.root / "Other.app"
-        other.mkdir()
-        (other / "version").write_text("other")
-        self.app.symlink_to(other, target_is_directory=True)
-        result = self.run_installer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(self.app.is_symlink())
-        self.assertEqual((other / "version").read_text(), "other")
-        self.assert_clean()
+        with self.subTest("regular file destination"):
+            self.app.unlink()
+            self.app.write_text("user file")
+            result = self.run_installer()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.app.read_text(), "user file")
+            self.assert_clean()
 
-    def test_file_destination_is_rejected(self) -> None:
-        self.app.write_text("user file")
-        result = self.run_installer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.app.read_text(), "user file")
-        self.assert_clean()
-
-    def test_another_installer_lock_is_preserved(self) -> None:
-        self.existing_app()
-        lock = self.apps / ".doczap-install.lock"
-        lock.mkdir()
-        result = self.run_installer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.app / "version").read_text(), "old")
-        self.assertTrue(lock.exists())
+        with self.subTest("existing installer lock"):
+            self.app.unlink()
+            self.existing_app()
+            lock = self.apps / ".doczap-install.lock"
+            lock.mkdir()
+            result = self.run_installer()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((self.app / "version").read_text(), "old")
+            self.assertTrue(lock.exists())

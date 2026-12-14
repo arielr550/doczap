@@ -29,21 +29,24 @@ def rename_without_replace(source: Path, destination: Path) -> None:
         if rename is not None:
             rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
             rename.restype = ctypes.c_int
+            ctypes.set_errno(0)
             result = rename(os.fsencode(source), os.fsencode(destination), 0x00000004)  # RENAME_EXCL
     elif sys.platform.startswith("linux"):
         rename = getattr(libc, "renameat2", None)
         if rename is not None:
             rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
             rename.restype = ctypes.c_int
+            ctypes.set_errno(0)
             result = rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1)  # RENAME_NOREPLACE
     else:
         rename = None
 
+    unsupported_errnos = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
     if rename is not None:
         if result == 0:
             return
         error = ctypes.get_errno()
-        if error not in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP}:
+        if error not in unsupported_errnos:
             raise OSError(error, os.strerror(error), str(destination))
 
     # Hard-link creation also fails atomically if the name exists. The staged
@@ -52,7 +55,7 @@ def rename_without_replace(source: Path, destination: Path) -> None:
     try:
         os.link(source, destination)
     except OSError as exc:
-        if exc.errno in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EPERM}:
+        if exc.errno in unsupported_errnos | {errno.EPERM}:
             raise OSError(
                 exc.errno,
                 "This filesystem cannot safely create the PDF without replacement. "

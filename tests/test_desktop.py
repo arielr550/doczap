@@ -6,10 +6,13 @@ destroying the first can crash Tk on macOS.
 
 from __future__ import annotations
 
+import io
+import os
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -44,6 +47,9 @@ class DesktopWindowTests(unittest.TestCase):
         self.folder = Path(temp_dir.name).resolve()
         self.root = ROOT
         self.addCleanup(self.clear_root)
+        soffice = patch("doczap.desktop.find_soffice", return_value="/usr/bin/soffice")
+        soffice.start()
+        self.addCleanup(soffice.stop)
 
     def clear_root(self) -> None:
         for child in self.root.winfo_children():
@@ -87,7 +93,7 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertEqual(app.sources, [])
         self.assertEqual(app.status.get(), "Created report.pdf.")
 
-    def test_existing_pdf_is_skipped_when_the_user_says_no(self) -> None:
+    def test_declining_or_cancelling_replace_preserves_existing_pdf(self) -> None:
         report = self.document("report.docx")
         report.with_suffix(".pdf").write_bytes(b"old")
         app = desktop.App(self.root, [str(report)])
@@ -97,22 +103,15 @@ class DesktopWindowTests(unittest.TestCase):
             patch("doczap.batch.convert_document") as convert,
         ):
             app.convert()
-
         convert.assert_not_called()
         self.assertEqual(report.with_suffix(".pdf").read_bytes(), b"old")
         self.assertEqual(app.status.get(), "Skipped 1 existing PDF.")
-
-    def test_cancel_at_the_replace_question_does_nothing(self) -> None:
-        report = self.document("report.docx")
-        report.with_suffix(".pdf").write_bytes(b"old")
-        app = desktop.App(self.root, [str(report)])
 
         with (
             patch("doczap.desktop.messagebox.askyesnocancel", return_value=None),
             patch("doczap.batch.convert_document") as convert,
         ):
             app.convert()
-
         convert.assert_not_called()
         self.assertEqual(app.sources, [report])
 
@@ -135,6 +134,48 @@ class DesktopWindowTests(unittest.TestCase):
             self.wait_until_idle(app)
 
         self.assertEqual(convert.call_args.kwargs["replace_only"], agreed)
+
+    def test_duplicate_outputs_in_folder_only_ask_replace_once(self) -> None:
+        dir_a = self.folder / "a"
+        dir_b = self.folder / "b"
+        out = self.folder / "out"
+        for folder in (dir_a, dir_b, out):
+            folder.mkdir()
+        doc_a = dir_a / "report.docx"
+        doc_b = dir_b / "report.docx"
+        doc_a.write_bytes(b"docx")
+        doc_b.write_bytes(b"docx")
+        (out / "report.pdf").write_bytes(b"old")
+        app = desktop.App(self.root, [str(doc_a), str(doc_b)])
+        app.output_dir = out
+        app.destination.set(desktop.FOLDER)
+
+        with (
+            patch("doczap.desktop.messagebox.askyesnocancel", return_value=False) as question,
+            patch("doczap.batch.convert_document") as convert,
+        ):
+            app.convert()
+
+        question.assert_called_once()
+        self.assertIn("report.pdf already exists", question.call_args.args[1])
+        convert.assert_not_called()
+        self.assertEqual(app.status.get(), "Skipped 1 existing PDF.")
+
+    def test_convert_fails_once_when_libreoffice_is_missing(self) -> None:
+        doc_a = self.document("a.docx")
+        doc_b = self.document("b.docx")
+        app = desktop.App(self.root, [str(doc_a), str(doc_b)])
+
+        with (
+            patch("doczap.desktop.find_soffice", return_value=None),
+            patch("doczap.desktop.messagebox.showerror") as error,
+            patch("doczap.batch.convert_document") as convert,
+        ):
+            app.convert()
+
+        error.assert_called_once()
+        self.assertIn("LibreOffice", error.call_args.args[1])
+        convert.assert_not_called()
 
     def pdf(self, name: str, *widths: int) -> Path:
         from test_merge import write_pdf
@@ -163,14 +204,45 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertEqual(app.pdfs, [first, second])
         self.assertIn("Ignored 1 file that is not a PDF", app.merge_status.get())
 
+        self.clear_root()
+        pdfs_only = desktop.App(self.root, [str(first), str(second), str(notes)])
+        self.assertEqual(pdfs_only.sources, [])
+        self.assertEqual(pdfs_only.pdfs, [first, second])
+        self.assertTrue(pdfs_only.merge_tab_selected())
+
+    def test_add_pdfs_shows_page_counts_and_rejects_unreadable_immediately(self) -> None:
+        first = self.pdf("first.pdf", 100, 110)
+        second = self.pdf("second.pdf", 200)
+        broken = self.folder / "broken.pdf"
+        broken.write_bytes(b"not a pdf")
+
+        with (
+            patch("doczap.desktop.messagebox.showerror") as error,
+            self.assertLogs("pypdf", level="WARNING"),
+        ):
+            app = desktop.App(self.root, [str(first), str(broken), str(second)])
+
+        self.assertEqual(app.pdfs, [first, second])
+        self.assertEqual(app.pdf_pages, {first: 2, second: 1})
+        self.assertEqual(str(app.merge_tree.item(str(first), "values")[1]), "2")
+        self.assertEqual(str(app.merge_tree.item(str(second), "values")[1]), "1")
+        self.assertIn("3 pages total", app.merge_status.get())
+        error.assert_called_once()
+        self.assertIn("broken.pdf", error.call_args.args[1])
+
     def test_move_keeps_the_selected_pdfs_together(self) -> None:
         a, b, c, d = (self.pdf(f"{name}.pdf") for name in "abcd")
         app = desktop.App(self.root, [str(a), str(b), str(c), str(d)])
 
         app.merge_tree.selection_set([str(c), str(d)])
+        app.update_controls()
+        self.assertFalse(app.move_up_button.instate(["disabled"]))
+        self.assertTrue(app.move_down_button.instate(["disabled"]))
         app.move_selected_pdfs(-1)
         self.assertEqual(app.pdfs, [a, c, d, b])
         app.move_selected_pdfs(-1)
+        self.assertTrue(app.move_up_button.instate(["disabled"]))
+        self.assertFalse(app.move_down_button.instate(["disabled"]))
         app.move_selected_pdfs(-1)  # Already at the top: nothing moves.
         self.assertEqual(app.pdfs, [c, d, a, b])
         self.assertEqual(set(app.merge_tree.selection()), {str(c), str(d)})
@@ -237,12 +309,24 @@ class DesktopShutdownTests(unittest.TestCase):
         app = desktop.App.__new__(desktop.App)
         app.root = Mock()
         app.status = Mock()
+        app.merge_status = Mock()
         app.worker = Mock()
         app.worker.is_alive.return_value = True
         app.cancel = threading.Event()
         app.closing = False
         app.busy = True
+        app.active_task = "convert"
         return app
+
+    def test_confirmed_quit_during_merge_updates_merge_status(self) -> None:
+        app = self.app()
+        app.active_task = "merge"
+        with patch("doczap.desktop.messagebox.askokcancel", return_value=True):
+            app.quit()
+        self.assertTrue(app.cancel.is_set())
+        self.assertTrue(app.closing)
+        app.merge_status.set.assert_called_once_with("Stopping merge…")
+        app.status.set.assert_not_called()
 
     def test_confirmed_quit_cancels_then_waits_for_worker(self) -> None:
         app = self.app()
@@ -260,7 +344,7 @@ class DesktopShutdownTests(unittest.TestCase):
         app.poll_shutdown()
         app.root.destroy.assert_called_once_with()
 
-    def test_declined_quit_leaves_conversion_running(self) -> None:
+    def test_declined_or_idle_quit(self) -> None:
         app = self.app()
         with patch("doczap.desktop.messagebox.askokcancel", return_value=False):
             app.quit()
@@ -268,8 +352,6 @@ class DesktopShutdownTests(unittest.TestCase):
         self.assertFalse(app.closing)
         app.root.destroy.assert_not_called()
 
-    def test_idle_quit_closes_without_question(self) -> None:
-        app = self.app()
         app.busy = False
         with patch("doczap.desktop.messagebox.askokcancel") as question:
             app.quit()
@@ -293,6 +375,8 @@ class MergeConsentTests(unittest.TestCase):
         self.app.merge_status = Mock()
         self.app.events = desktop.queue.Queue()
         self.app.busy = False
+        self.app.active_task = None
+        self.app.cancel = threading.Event()
         self.app.worker = None
         self.app.pdfs = [write_pdf(self.folder / "first.pdf", 100), write_pdf(self.folder / "second.pdf", 200)]
         self.app.set_busy = Mock()
@@ -364,19 +448,72 @@ class MergeConsentTests(unittest.TestCase):
         self.assertEqual(event[0], "merged")
         self.assertEqual(len(PdfReader(self.output).pages), 2)
 
+    def test_invalid_or_unreadable_destination_fails_before_replace_prompt(self) -> None:
+        with self.subTest("hard link to source"):
+            os.link(self.app.pdfs[0], self.output)
+            with patch("doczap.desktop.messagebox.showerror") as error:
+                self.assertEqual(self.merge(), ())
+            self.question.assert_not_called()
+            error.assert_called_once()
+            self.assertIn("one of the PDFs being merged", error.call_args.args[1])
+            self.output.unlink()
+
+        with self.subTest("oserror checking output"):
+            with (
+                patch("doczap.desktop.validate_output_path", side_effect=PermissionError("denied")),
+                patch("doczap.desktop.messagebox.showerror") as error,
+            ):
+                self.assertEqual(self.merge(), ())
+            self.question.assert_not_called()
+            self.assertEqual(error.call_args.args[0], "Could not check output file")
+
+        with self.subTest("symlink"):
+            target = self.folder / "other.pdf"
+            target.write_bytes(b"target")
+            try:
+                self.output.symlink_to(target)
+            except OSError as exc:
+                if os.name == "nt":
+                    self.skipTest(f"Windows user cannot create symlinks: {exc}")
+                raise
+            with patch("doczap.desktop.messagebox.showerror") as error:
+                self.assertEqual(self.merge(), ())
+            self.question.assert_not_called()
+            self.assertIn("symbolic link", error.call_args.args[1])
+            self.assertEqual(target.read_bytes(), b"target")
+
+    def test_cancelled_merge_preserves_existing_pdf(self) -> None:
+        self.output.write_bytes(b"old")
+        self.app.set_busy.side_effect = lambda busy: None
+        self.app.cancel.set()
+        # Simulate cancellation triggered right after merge_work starts.
+        with patch("doczap.desktop.merge_pdfs", side_effect=desktop.ConversionCancelled("cancelled")):
+            event = self.merge(answer=True)
+
+        self.assertEqual(event, ("merge cancelled",))
+        self.assertEqual(self.output.read_bytes(), b"old")
+
 
 @unittest.skipUnless("desktop" in globals(), "requires Tk module")
 class DesktopEntryTests(unittest.TestCase):
-    def test_packaged_conversion_mode_does_not_open_a_window(self) -> None:
+    def test_convert_check_mode_does_not_open_a_window(self) -> None:
         with (
-            patch("sys.argv", ["DocZap", "--convert", "report.docx", "report.pdf", "--overwrite"]),
-            patch("doczap.cli.convert_document", return_value=Path("report.pdf")) as convert,
+            patch("sys.argv", ["DocZap", "--check-convert", "report.docx", "report.pdf", "--overwrite"]),
+            patch("doczap.conversion.convert_document", return_value=Path("report.pdf")) as convert,
             patch("doczap.desktop.tk.Tk") as window,
-            self.assertLogs(level="INFO"),
         ):
             self.assertEqual(desktop.main(), 0)
         window.assert_not_called()
         convert.assert_called_once_with("report.docx", "report.pdf", overwrite=True)
+
+        with (
+            patch("sys.argv", ["DocZap", "--check-convert", "report.docx", "report.pdf"]),
+            patch("doczap.conversion.convert_document", side_effect=FileExistsError("exists")),
+            patch("doczap.desktop.tk.Tk") as window,
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(desktop.main(), 1)
+        window.assert_not_called()
 
     def test_merge_check_mode_merges_without_replacing(self) -> None:
         from test_merge import write_pdf
@@ -391,7 +528,10 @@ class DesktopEntryTests(unittest.TestCase):
                 self.assertEqual([page.mediabox.width for page in PdfReader(output).pages], [100, 200])
 
                 output.write_bytes(b"old")
-                with patch("sys.argv", ["DocZap", "--check-merge", str(output), *pdfs]):
+                with (
+                    patch("sys.argv", ["DocZap", "--check-merge", str(output), *pdfs]),
+                    redirect_stderr(io.StringIO()),
+                ):
                     self.assertEqual(desktop.main(), 1)
             window.assert_not_called()
             self.assertEqual(output.read_bytes(), b"old")

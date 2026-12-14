@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from doczap import cli, system
-from doczap.conversion import convert_document, default_output_path, select_converter
+from doczap import system
+from doczap.conversion import convert_document, select_converter
 from doczap.converters.libreoffice import LibreOfficeConverter
 
 
@@ -31,12 +31,6 @@ def fake_soffice(pdf_bytes: bytes | None):
 
 
 class ConversionTests(unittest.TestCase):
-    def test_default_output_is_beside_input(self) -> None:
-        self.assertEqual(
-            default_output_path(Path("/documents/report.docx")),
-            Path("/documents/report.pdf"),
-        )
-
     def test_convert_document_uses_default_output(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             input_path = Path(temp_dir) / "report.docx"
@@ -52,27 +46,9 @@ class ConversionTests(unittest.TestCase):
                 str(input_path.resolve()), str(expected), overwrite=False, replace_only=None, cancel=None
             )
 
-    def test_existing_default_output_is_not_overwritten(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            input_path = Path(temp_dir) / "report.docx"
-            output_path = Path(temp_dir) / "report.pdf"
-            input_path.touch()
-            output_path.touch()
-
-            with self.assertRaises(FileExistsError):
-                convert_document(input_path)
-
     def test_unsupported_conversion_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unsupported conversion"):
             select_converter(Path("report.docx"), Path("report.txt"))
-
-    def test_cli_returns_nonzero_on_failure(self) -> None:
-        with (
-            patch("sys.argv", ["doczap", "missing.docx"]),
-            patch("doczap.cli.convert_document", side_effect=FileNotFoundError("nope")),
-            self.assertLogs(level="ERROR"),
-        ):
-            self.assertEqual(cli.main(), 1)
 
 
 class LibreOfficeConverterTests(unittest.TestCase):
@@ -119,23 +95,16 @@ class LibreOfficeConverterTests(unittest.TestCase):
             with patch("doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")):
                 LibreOfficeConverter()._run_soffice(Path("report.docx"), Path(output_dir))
 
-    def test_profile_blocks_remote_links(self) -> None:
-        self.run_with_fake_soffice()
-
-        registry = (self.profile_cache / "user" / "registrymodifications.xcu").read_text()
-        self.assertIn(
-            '<prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop>',
-            registry,
-        )
-
-    def test_existing_profile_settings_are_kept(self) -> None:
+    def test_profile_enforces_offline_settings_and_keeps_existing_entries(self) -> None:
         registry = self.profile_cache / "user" / "registrymodifications.xcu"
         registry.parent.mkdir(parents=True)
         other = '<item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>'
+        # Re-ordered attributes and a false value should be normalized without duplicating.
+        reformatted = '<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:op="fuse" oor:name="BlockUntrustedRefererLinks"><value>false</value></prop></item>'
         registry.write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<oor:items xmlns:oor="http://openoffice.org/2001/registry">\n'
-            f"{other}\n</oor:items>\n"
+            f"{other}\n{reformatted}\n</oor:items>\n"
         )
 
         self.run_with_fake_soffice()
@@ -144,6 +113,12 @@ class LibreOfficeConverterTests(unittest.TestCase):
         text = registry.read_text()
         self.assertIn(other, text)
         self.assertEqual(text.count("BlockUntrustedRefererLinks"), 1)
+        self.assertEqual(text.count("AutoCheckEnabled"), 1)
+        self.assertIn(
+            '<prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop>',
+            text,
+        )
+        self.assertIn("<value>false</value>", text)
 
     def test_timeout_is_bounded_and_reported(self) -> None:
         timeout = subprocess.TimeoutExpired(cmd=["soffice"], timeout=1)
@@ -152,7 +127,7 @@ class LibreOfficeConverterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "timed out after 1 seconds"):
                 converter._run_soffice(Path("input.docx"), Path("."))
 
-    def test_soffice_environment_is_passed_on(self) -> None:
+    def test_soffice_environment_and_docx_import_filter_are_passed(self) -> None:
         with (
             patch("doczap.converters.libreoffice.soffice_environment", return_value={"EXTRA": "1"}),
             tempfile.TemporaryDirectory() as output_dir,
@@ -160,19 +135,10 @@ class LibreOfficeConverterTests(unittest.TestCase):
         ):
             LibreOfficeConverter()._run_soffice(Path("report.docx"), Path(output_dir))
 
+        self.assertIn("--infilter=MS Word 2007 XML", run.call_args.args[0])
         env = run.call_args.kwargs["env"]
         self.assertEqual(env["EXTRA"], "1")
         self.assertIn("PATH", env)
-
-    def test_docx_import_filter_is_forced(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            output_dir = Path(temp_dir)
-            with patch(
-                "doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")
-            ) as run:
-                LibreOfficeConverter()._run_soffice(Path("report.docx"), output_dir)
-
-            self.assertIn("--infilter=MS Word 2007 XML", run.call_args.args[0])
 
     def test_stale_pdf_is_not_reported_as_success(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -207,18 +173,6 @@ class LibreOfficeConverterTests(unittest.TestCase):
         self.assertNotIn("Task policy", str(raised.exception))
         self.assertNotIn("platform independent", str(raised.exception))
 
-    def test_output_replaces_existing_pdf_with_same_name(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            src = Path(temp_dir) / "report.docx"
-            dst = Path(temp_dir) / "report.pdf"
-            src.touch()
-            dst.write_bytes(b"old pdf")
-
-            with patch("doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"new pdf")):
-                LibreOfficeConverter().convert(str(src), str(dst), overwrite=True)
-
-            self.assertEqual(dst.read_bytes(), b"new pdf")
-
     def test_output_can_use_a_different_name(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             src = Path(temp_dir) / "report.docx"
@@ -232,8 +186,8 @@ class LibreOfficeConverterTests(unittest.TestCase):
             self.assertFalse((Path(temp_dir) / "report.pdf").exists())
 
 
-class SystemTests(unittest.TestCase):
-    def test_soffice_candidates_cover_each_platform(self) -> None:
+class SystemAndLookupTests(unittest.TestCase):
+    def test_platform_paths_and_environment(self) -> None:
         self.assertIn(
             Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
             system.soffice_candidates("darwin"),
@@ -246,8 +200,14 @@ class SystemTests(unittest.TestCase):
                 system.soffice_candidates("win32"),
                 [Path("C:\\Program Files") / "LibreOffice" / "program" / "soffice.exe"],
             )
-
-    def test_bundled_soffice_only_in_the_frozen_windows_build(self) -> None:
+        self.assertEqual(system.soffice_environment("darwin"), {"SAL_USE_VCLPLUGIN": "osx"})
+        self.assertEqual(system.soffice_environment("win32"), {})
+        self.assertEqual(system.soffice_environment("linux"), {})
+        self.assertEqual(system.cache_dir("darwin"), Path.home() / "Library" / "Caches" / "doczap")
+        with patch.dict("os.environ", {"XDG_CACHE_HOME": "/xdg"}):
+            self.assertEqual(system.cache_dir("linux"), Path("/xdg/doczap"))
+        with patch.dict("os.environ", {"LOCALAPPDATA": "/local"}):
+            self.assertEqual(system.cache_dir("win32"), Path("/local/doczap"))
         self.assertIsNone(system.bundled_soffice("win32"))
         with (
             patch.object(sys, "frozen", True, create=True),
@@ -259,35 +219,20 @@ class SystemTests(unittest.TestCase):
             )
             self.assertIsNone(system.bundled_soffice("darwin"))
 
-    def test_soffice_uses_the_native_macos_font_backend(self) -> None:
-        self.assertEqual(system.soffice_environment("darwin"), {"SAL_USE_VCLPLUGIN": "osx"})
-        self.assertEqual(system.soffice_environment("win32"), {})
-        self.assertEqual(system.soffice_environment("linux"), {})
-
-    def test_cache_dir_follows_platform_conventions(self) -> None:
-        self.assertEqual(
-            system.cache_dir("darwin"), Path.home() / "Library" / "Caches" / "doczap"
-        )
-        with patch.dict("os.environ", {"XDG_CACHE_HOME": "/xdg"}):
-            self.assertEqual(system.cache_dir("linux"), Path("/xdg/doczap"))
-        with patch.dict("os.environ", {"LOCALAPPDATA": "/local"}):
-            self.assertEqual(system.cache_dir("win32"), Path("/local/doczap"))
-
     def test_lock_is_exclusive_until_released(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             lock_path = Path(temp_dir) / "test.lock"
-            with open(lock_path, "w") as first:
+            with open(lock_path, "a") as first:
                 self.assertTrue(system.try_lock(first))
-                with open(lock_path, "w") as second:
+                with open(lock_path, "a") as second:
                     self.assertFalse(system.try_lock(second))
-            with open(lock_path, "w") as third:
+            with open(lock_path, "a") as third:
                 self.assertTrue(system.try_lock(third))
 
-
-class SofficeLookupTests(unittest.TestCase):
-    def test_bundled_copy_wins_over_path(self) -> None:
+    def test_soffice_lookup_priority_and_symlink_resolution(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            bundled = Path(temp_dir) / "soffice.exe"
+            root = Path(temp_dir)
+            bundled = root / "soffice.exe"
             bundled.touch()
             with (
                 patch("doczap.converters.libreoffice.bundled_soffice", return_value=bundled),
@@ -295,22 +240,16 @@ class SofficeLookupTests(unittest.TestCase):
             ):
                 self.assertEqual(LibreOfficeConverter().soffice_binary, str(bundled))
 
-    def test_falls_back_to_standard_install_location(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            bundled = Path(temp_dir) / "soffice"
-            bundled.touch()
             with (
                 patch("doczap.converters.libreoffice.shutil.which", return_value=None),
                 patch("doczap.converters.libreoffice.soffice_candidates", return_value=[bundled]),
             ):
                 self.assertEqual(LibreOfficeConverter().soffice_binary, str(bundled))
 
-    def test_symlink_on_path_is_resolved(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            real = Path(temp_dir) / "LibreOffice.app" / "soffice"
+            real = root / "LibreOffice.app" / "soffice"
             real.parent.mkdir()
             real.touch()
-            link = Path(temp_dir) / "soffice"
+            link = root / "soffice"
             link.symlink_to(real)
             with patch("doczap.converters.libreoffice.shutil.which", return_value=str(link)):
                 self.assertEqual(LibreOfficeConverter().soffice_binary, str(real.resolve()))

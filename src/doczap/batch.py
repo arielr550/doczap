@@ -5,6 +5,7 @@ Kept free of any GUI code so it can be tested without a display.
 
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -37,13 +38,23 @@ def plan_jobs(sources: Iterable[Path], output_dir: Path | None = None) -> list[J
     ]
 
 
+def output_key(path: Path) -> str:
+    """Normalize an output path for batch collision checks.
+
+    macOS APFS and Windows NTFS are typically case-insensitive, even though
+    Python's PosixPath on macOS is case-sensitive.
+    """
+    text = str(path)
+    return text.casefold() if sys.platform in ("win32", "darwin") else text
+
+
 def run_jobs(
     jobs: Iterable[Job], on_start: Callable[[Job], None] = lambda job: None,
     *, cancel: threading.Event | None = None,
 ) -> Result:
     """Convert each job in turn, collecting failures instead of stopping at the first."""
     result = Result()
-    claimed: set[Path] = set()
+    claimed: set[str] = set()
     for job in jobs:
         if cancel is not None and cancel.is_set():
             result.cancelled = True
@@ -51,13 +62,14 @@ def run_jobs(
         on_start(job)
         # Two documents with the same name sent to one folder would otherwise
         # silently replace each other's PDF.
-        if job.output in claimed:
+        key = output_key(job.output)
+        if key in claimed:
             result.errors.append(
                 f"{job.source.name}: another document in this batch is already saved as "
                 f"{job.output.name}."
             )
             continue
-        claimed.add(job.output)
+        claimed.add(key)
         try:
             check_cancelled(cancel)
             convert_document(

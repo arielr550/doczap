@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -60,32 +61,85 @@ def clean_stderr(stderr: str) -> str:
     return "\n".join(lines).strip()
 
 
+OOR_NS = "http://openoffice.org/2001/registry"
+XS_NS = "http://www.w3.org/2001/XMLSchema"
+XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
+ET.register_namespace("oor", OOR_NS)
+ET.register_namespace("xs", XS_NS)
+ET.register_namespace("xsi", XSI_NS)
+
 # LibreOffice downloads images that a document only links to on the web while
-# rendering it. Treating documents as untrusted blocks those requests.
-BLOCK_REMOTE_LINKS = (
-    '<item oor:path="/org.openoffice.Office.Common/Security/Scripting">'
-    '<prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop>'
-    "</item>"
+# rendering it, and can check for updates. Block both in DocZap's profile.
+PROFILE_SETTINGS: tuple[tuple[str, str, str, str | None], ...] = (
+    ("/org.openoffice.Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true", None),
+    (
+        "/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments",
+        "AutoCheckEnabled",
+        "false",
+        "xs:boolean",
+    ),
 )
 EMPTY_REGISTRY = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
-    '<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
-    'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
-    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+    f'<oor:items xmlns:oor="{OOR_NS}" xmlns:xs="{XS_NS}" xmlns:xsi="{XSI_NS}">\n'
     "</oor:items>\n"
 )
+
+
+def _uses_namespace(root: ET.Element, namespace: str) -> bool:
+    prefix = f"{{{namespace}}}"
+    return any(
+        elem.tag.startswith(prefix) or any(attr.startswith(prefix) for attr in elem.attrib)
+        for elem in root.iter()
+    )
 
 
 def block_remote_links(profile: Path) -> None:
     registry = profile / "user" / "registrymodifications.xcu"
     text = registry.read_text(encoding="utf-8") if registry.exists() else EMPTY_REGISTRY
-    if BLOCK_REMOTE_LINKS in text:
-        return
-    if "</oor:items>" not in text:
-        text = EMPTY_REGISTRY
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        root = ET.fromstring(EMPTY_REGISTRY)
+    if root.tag != f"{{{OOR_NS}}}items":
+        root = ET.fromstring(EMPTY_REGISTRY)
+
+    oor_path = f"{{{OOR_NS}}}path"
+    oor_name = f"{{{OOR_NS}}}name"
+    oor_op = f"{{{OOR_NS}}}op"
+    oor_type = f"{{{OOR_NS}}}type"
+
+    for path, name, value, value_type in PROFILE_SETTINGS:
+        # Remove any existing matching setting (even if LibreOffice reformatted
+        # attributes or wrote a different value) before writing the canonical one.
+        for item in list(root):
+            if item.tag != "item" or item.get(oor_path) != path:
+                continue
+            props = [child for child in item if child.tag == "prop" and child.get(oor_name) == name]
+            if not props:
+                continue
+            for prop in props:
+                item.remove(prop)
+            if len(item) == 0:
+                root.remove(item)
+
+        item = ET.SubElement(root, "item", {oor_path: path})
+        prop_attrib = {oor_name: name, oor_op: "fuse"}
+        if value_type is not None:
+            prop_attrib[oor_type] = value_type
+        prop = ET.SubElement(item, "prop", prop_attrib)
+        val = ET.SubElement(prop, "value")
+        val.text = value
+        item.tail = "\n"
+
+    # QNames in attribute values (oor:type="xs:boolean") need xmlns:xs declared,
+    # which ElementTree only emits automatically when an element/attr uses XS_NS.
+    if not _uses_namespace(root, XS_NS):
+        root.set("xmlns:xs", XS_NS)
+
     registry.parent.mkdir(parents=True, exist_ok=True)
     registry.write_text(
-        text.replace("</oor:items>", f"{BLOCK_REMOTE_LINKS}\n</oor:items>"), encoding="utf-8"
+        ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n", encoding="utf-8"
     )
 
 
@@ -105,7 +159,7 @@ def libreoffice_profile() -> Iterator[Path]:
     with ExitStack() as stack:
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            lock = stack.enter_context(open(cache.parent / "lo-profile.lock", "w"))
+            lock = stack.enter_context(open(cache.parent / "lo-profile.lock", "a"))
             locked = try_lock(lock)
         except OSError:
             locked = False

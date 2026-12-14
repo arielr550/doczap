@@ -44,30 +44,34 @@ class FileSafetyTests(unittest.TestCase):
                 self.skipTest(f"Windows user cannot create symlinks: {exc}")
             raise
 
-    def test_default_and_explicit_output_symlinks_are_rejected(self) -> None:
-        self.make_symlink(self.source)
-        for output in (None, self.output):
-            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "symbolic link"):
-                self.convert(output=output, overwrite=True)
-        self.assertEqual(self.source.read_bytes(), b"original document")
+    def test_unsafe_output_targets_are_rejected(self) -> None:
+        with self.subTest("symlink to source"):
+            self.make_symlink(self.source)
+            for output in (None, self.output):
+                with self.assertRaisesRegex(ValueError, "symbolic link"):
+                    self.convert(output=output, overwrite=True)
+            self.output.unlink()
+            self.assertEqual(self.source.read_bytes(), b"original document")
 
-    def test_broken_output_symlink_is_rejected(self) -> None:
-        self.make_symlink(self.folder / "missing.pdf")
-        with self.assertRaisesRegex(ValueError, "symbolic link"):
-            self.convert()
-        self.assertTrue(self.output.is_symlink())
+        with self.subTest("broken symlink"):
+            self.make_symlink(self.folder / "missing.pdf")
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                self.convert()
+            self.assertTrue(self.output.is_symlink())
+            self.output.unlink()
 
-    def test_output_hard_link_to_source_is_rejected(self) -> None:
-        os.link(self.source, self.output)
-        with self.assertRaisesRegex(ValueError, "source document"):
-            self.convert(overwrite=True)
-        self.assertEqual(self.source.read_bytes(), b"original document")
+        with self.subTest("hard link to source"):
+            os.link(self.source, self.output)
+            with self.assertRaisesRegex(ValueError, "source document"):
+                self.convert(overwrite=True)
+            self.output.unlink()
+            self.assertEqual(self.source.read_bytes(), b"original document")
 
-    def test_directory_output_is_rejected(self) -> None:
-        self.output.mkdir()
-        with self.assertRaisesRegex(ValueError, "not a regular file"):
-            self.convert(overwrite=True)
-        self.assertEqual(list(self.output.iterdir()), [])
+        with self.subTest("directory"):
+            self.output.mkdir()
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                self.convert(overwrite=True)
+            self.assertEqual(list(self.output.iterdir()), [])
 
     def test_rendering_is_staged_in_the_destination_folder(self) -> None:
         seen = []
@@ -178,17 +182,20 @@ class FileSafetyTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows uses exclusive rename directly")
     def test_unsupported_native_rename_uses_safe_hard_link_fallback(self) -> None:
-        produced = self.folder / "staged.pdf"
-        produced.write_bytes(b"%PDF-new")
-        native = Mock(return_value=-1)
-        libc = Mock(renameat2=native, renamex_np=native)
-        with patch("doczap.utils.save_pdf.ctypes.CDLL", return_value=libc), patch(
-            "doczap.utils.save_pdf.ctypes.get_errno", return_value=errno.ENOTSUP
-        ):
-            rename_without_replace(produced, self.output)
-            with self.assertRaises(FileExistsError):
-                rename_without_replace(produced, self.output)
-        self.assertEqual(self.output.read_bytes(), b"%PDF-new")
+        for idx, err in enumerate((errno.ENOTSUP, errno.EOPNOTSUPP)):
+            with self.subTest(errno=err):
+                produced = self.folder / f"staged-{idx}.pdf"
+                produced.write_bytes(b"%PDF-new")
+                output = self.folder / f"out-{idx}.pdf"
+                native = Mock(return_value=-1)
+                libc = Mock(renameat2=native, renamex_np=native)
+                with patch("doczap.utils.save_pdf.ctypes.CDLL", return_value=libc), patch(
+                    "doczap.utils.save_pdf.ctypes.get_errno", return_value=err
+                ):
+                    rename_without_replace(produced, output)
+                    with self.assertRaises(FileExistsError):
+                        rename_without_replace(produced, output)
+                self.assertEqual(output.read_bytes(), b"%PDF-new")
 
     @unittest.skipIf(os.name == "nt", "Windows uses exclusive rename directly")
     def test_unsupported_filesystem_fails_without_creating_partial_output(self) -> None:

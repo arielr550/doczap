@@ -13,7 +13,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 # Reuse the small DOCX fixture. Only the child app converts and merges.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
@@ -60,7 +60,7 @@ def main() -> None:
         return result.returncode
 
     def convert(source: Path, output: Path, *, overwrite: bool = False) -> int:
-        return run("--convert", str(source), str(output), *(["--overwrite"] if overwrite else []))
+        return run("--check-convert", str(source), str(output), *(["--overwrite"] if overwrite else []))
 
     with tempfile.TemporaryDirectory(prefix="doczap frozen check ") as temporary:
         folder = Path(temporary)
@@ -87,16 +87,24 @@ def main() -> None:
         second = folder / "second.pdf"
         if convert(source, second) != 0:
             raise RuntimeError("The packaged app could not convert a second DOCX")
+        # Also verify an AES-encrypted PDF with an empty user password merges.
+        aes_pdf = folder / "aes-restricted.pdf"
+        aes_writer = PdfWriter()
+        aes_writer.add_blank_page(width=100, height=100)
+        aes_writer.encrypt("", "owner", algorithm="AES-256")
+        with aes_pdf.open("wb") as handle:
+            aes_writer.write(handle)
         merged = folder / "merged ü.pdf"
-        if run("--check-merge", str(merged), str(output), str(second)) != 0:
+        if run("--check-merge", str(merged), str(output), str(second), str(aes_pdf)) != 0:
             raise RuntimeError("The packaged app could not merge PDFs")
-        if len(PdfReader(merged).pages) != len(PdfReader(output).pages) + len(PdfReader(second).pages):
+        expected_pages = len(PdfReader(output).pages) + len(PdfReader(second).pages) + 1
+        if len(PdfReader(merged).pages) != expected_pages:
             raise RuntimeError("The packaged merge lost pages")
         merged_pdf = merged.read_bytes()
         if run("--check-merge", str(merged), str(output), str(second)) == 0 or merged.read_bytes() != merged_pdf:
             raise RuntimeError("The packaged app replaced a merged PDF without consent")
 
-        expected = sorted([source.name, output.name, second.name, merged.name])
+        expected = sorted([source.name, output.name, second.name, aes_pdf.name, merged.name])
         if sorted(path.name for path in folder.iterdir()) != expected:
             raise RuntimeError("The packaged app left temporary files")
     print("Packaged conversion and merge checks passed", flush=True)
