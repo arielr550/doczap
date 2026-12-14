@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Merge PDFs: support AES-128 and AES-256 PDFs that only restrict printing or editing (no opening password), and bundle notices for `cryptography`, `cffi`, and `pycparser`.
+- Merge PDFs: show each PDF's page count and total pages, validate unreadable or password-protected PDFs immediately when added, cancel cleanly when quitting mid-merge, and accept PDFs dropped on the macOS Dock icon or opened via Finder's "Open With".
+- Merge PDFs: fix layer preservation for PDFs with indirect layer metadata, `null` layer entries, or empty alternative configuration lists.
+- Desktop and batch fixes: validate merge output paths before asking to replace, deduplicate batch replace prompts and detect case-insensitive filename collisions on macOS and Windows, fail once clearly when LibreOffice is missing, and disable `Move Up`/`Move Down` at list boundaries.
+- Harden LibreOffice's managed profile using XML updates and disable automatic update checks.
+- Remove the user-facing command-line interface to focus DocZap on the desktop app.
+
 ## 0.2.2
 
 - Batch conversion keeps an existing PDF if it changes after you approve replacing it.
