@@ -1,0 +1,24 @@
+name: Windows Python
+description: Select the PSF distribution with signed Tcl/Tk dependencies for uv.
+inputs:
+  version:
+    description: CPython version matching the pinned archive digest
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Download and verify the PSF x64 distribution
+      shell: pwsh
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: cc28026a650970cc1570bb127312f1f9634eb67abfe157ae6ca1acbbc627d091
+      run: |
+        $archive = Join-Path $env:RUNNER_TEMP "python-$env:VERSION-amd64.zip"
+        $root = Join-Path $env:RUNNER_TEMP "psf-python"
+        curl.exe -fsSL --retry 3 -o $archive "https://www.python.org/ftp/python/$env:VERSION/python-$env:VERSION-amd64.zip"
+        if ($LASTEXITCODE -ne 0) { throw "Python download failed" }
+        if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:SHA256) {
+          throw "Python archive checksum mismatch"
+        }
+        Expand-Archive -LiteralPath $archive -DestinationPath $root
+        "UV_PYTHON=$root\python.exe" >> $env:GITHUB_ENV

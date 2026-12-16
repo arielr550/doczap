@@ -46,6 +46,8 @@ Build with the Python version in `licenses/python/SOURCE.txt`; the build refuses
 others because the bundled notices describe that Python (and on Windows it also
 refuses unsigned Python builds). To change it, run
 `scripts/update_python_notices.py` and update `.github/workflows/tests.yml`.
+Windows CI uses the full python.org x64 ZIP for its signed Tcl/Tk DLLs.
+Update its SHA-256 in `.github/actions/windows-python/action.yml` as well.
 
 Both builds write archives to `dist/`, with third-party notices in each app's
 `Licenses` folder. CI checks the notices, the macOS signature, the Windows

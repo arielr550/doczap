@@ -67,16 +67,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v7
-        if: runner.os == 'Windows'
-        with:
-          python-version: ${{ matrix.python }}
-          architecture: x64
-
       - uses: astral-sh/setup-uv@v10.3.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ runner.os != 'Windows' && matrix.python || '' }}
           enable-cache: false
+
+      - uses: ./.github/actions/windows-python
+        if: runner.os == 'Windows'
+        with:
+          version: ${{ matrix.python }}
 
       - name: Install LibreOffice (Linux)
         if: runner.os == 'Linux'
@@ -166,15 +165,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14.10"
-          architecture: x64
-
       - uses: astral-sh/setup-uv@v10.3.0
         with:
-          python-version: "3.14.10"
           enable-cache: false
+
+      - uses: ./.github/actions/windows-python
+        with:
+          version: "3.14.10"
 
       - uses: ./.github/actions/get-libreoffice
 
