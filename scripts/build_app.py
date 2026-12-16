@@ -100,13 +100,14 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
         paths_file = Path(temporary) / "paths.json"
         out_file = Path(temporary) / "out.json"
         paths_file.write_text(json.dumps([str(path) for path in paths]), encoding="utf-8")
+        # PowerShell 7 (pwsh) exports its own PSModulePath, which breaks module
+        # autoloading in Windows PowerShell 5.1 (powershell.exe).
+        env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+        env["DOCZAP_SIG_PATHS"] = str(paths_file)
+        env["DOCZAP_SIG_OUT"] = str(out_file)
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            env={
-                **os.environ,
-                "DOCZAP_SIG_PATHS": str(paths_file),
-                "DOCZAP_SIG_OUT": str(out_file),
-            },
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
