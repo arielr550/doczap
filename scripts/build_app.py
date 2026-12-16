@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -81,9 +82,8 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
     if not paths:
         return []
     script = (
-        "[Console]::InputEncoding = [Text.Encoding]::UTF8; "
-        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-        "$paths = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
+        "$ErrorActionPreference = 'Stop'; "
+        "$paths = Get-Content -LiteralPath $env:DOCZAP_SIG_PATHS -Raw -Encoding UTF8 | ConvertFrom-Json; "
         "$results = @(foreach ($p in $paths) { "
         "  $sig = Get-AuthenticodeSignature -LiteralPath ([string]$p); "
         "  [PSCustomObject]@{ "
@@ -93,26 +93,37 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
         "    subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' } "
         "  } "
         "}); "
-        "ConvertTo-Json -InputObject $results -Compress"
+        "$json = ConvertTo-Json -InputObject $results -Compress; "
+        "[IO.File]::WriteAllText($env:DOCZAP_SIG_OUT, $json, [Text.UTF8Encoding]::new($false))"
     )
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-        input=json.dumps([str(path) for path in paths]),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Could not inspect Windows Authenticode signatures: {result.stderr.strip()}"
+    with tempfile.TemporaryDirectory(prefix="doczap-sig-") as temporary:
+        paths_file = Path(temporary) / "paths.json"
+        out_file = Path(temporary) / "out.json"
+        paths_file.write_text(json.dumps([str(path) for path in paths]), encoding="utf-8")
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            env={
+                **os.environ,
+                "DOCZAP_SIG_PATHS": str(paths_file),
+                "DOCZAP_SIG_OUT": str(out_file),
+            },
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
         )
-    parsed = json.loads(result.stdout) if result.stdout.strip() else []
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Could not inspect Windows Authenticode signatures: {result.stderr.strip()}"
+            )
+        raw = out_file.read_text(encoding="utf-8").strip() if out_file.is_file() else ""
+    parsed = json.loads(raw) if raw else []
     if isinstance(parsed, dict):
         parsed = [parsed]
     if len(parsed) != len(paths):
         raise RuntimeError(
-            f"Expected {len(paths)} Authenticode signature results, got {len(parsed)}"
+            f"Expected {len(paths)} Authenticode signature results, got {len(parsed)} "
+            f"(stderr: {result.stderr.strip()!r})"
         )
     return parsed
 
