@@ -15,5 +15,5 @@ requires = ["uv_build>=0.9"]
 build-backend = "uv_build"
 
 [dependency-groups]
-# Only needed to build the desktop app: uv run --managed-python --group build ...
+# Only needed to build the desktop app: uv run --group build ...
 build = ["pyinstaller>=6.16", "pillow>=11"]

@@ -33,19 +33,24 @@ On macOS, build with the following command.
 uv run --managed-python --python 3.14.10 --group build python scripts/build_app.py
 ```
 
-On Windows, download the official LibreOffice x64 MSI and pass its path.
+On Windows, install the matching 64-bit official Python release from
+[python.org](https://www.python.org/downloads/windows/) (so bundled Python
+binaries carry trusted Authenticode signatures), download the official
+LibreOffice x64 MSI, and pass its path.
 
 ```powershell
-uv run --managed-python --python 3.14.10 --group build python scripts/build_app.py --libreoffice-msi LibreOffice.msi
+uv run --no-managed-python --python 3.14.10 --group build python scripts/build_app.py --libreoffice-msi LibreOffice.msi
 ```
 
 Build with the Python version in `licenses/python/SOURCE.txt`; the build refuses
-others because the bundled notices describe that Python. To change it, run
+others because the bundled notices describe that Python (and on Windows it also
+refuses unsigned Python builds). To change it, run
 `scripts/update_python_notices.py` and update `.github/workflows/tests.yml`.
 
 Both builds write archives to `dist/`, with third-party notices in each app's
-`Licenses` folder. CI checks the notices, the macOS signature, and a real
-conversion and merge through each packaged app. Pull requests test Python 3.10
+`Licenses` folder. CI checks the notices, the macOS signature, the Windows
+Python Authenticode signatures, and a real conversion and merge through each
+packaged app. Pull requests test Python 3.10
 on Linux and 3.14.10 on Linux, macOS and Windows. CI keeps the app archives
 for seven days. Pushes to main run only the Linux tests on 3.14.10.
 Changes limited to top-level Markdown files skip these checks.

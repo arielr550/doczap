@@ -6,17 +6,20 @@ it for releases:
     uv run --managed-python --group build python scripts/build_app.py
 
 Windows writes a portable dist/DocZap folder with LibreOffice inside, plus a
-zip of it. Pass the official LibreOffice installer to take LibreOffice from:
+zip of it. Use an official Python Software Foundation Windows Python (from
+python.org, so the bundled Python binaries are Authenticode-signed) and pass
+the official LibreOffice installer to take LibreOffice from:
 
-    uv run --managed-python --group build python scripts/build_app.py --libreoffice-msi LibreOffice.msi
+    uv run --no-managed-python --python 3.14.10 --group build python scripts/build_app.py --libreoffice-msi LibreOffice.msi
 
-The uv-managed Python is required because it includes Tk, which Homebrew's
-Python does not.
+On macOS, uv-managed Python is required because it includes Tk, which
+Homebrew's Python does not.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import plistlib
@@ -41,6 +44,19 @@ LANGUAGE_SETTINGS = ("Langpack-", "cjk_", "ctl_", "ctlseqcheck_")
 # The dictionaries (spelling and hyphenation) of a default English install.
 KEPT_EXTENSIONS = {"dict-en", "dict-es", "dict-fr"}
 PYTHON_NOTICES = PROJECT_ROOT / "licenses" / "python"
+PSF_SIGNER = "CN=Python Software Foundation"
+WINDOWS_LICENSE_MARKERS = (
+    "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2",
+    "Additional Conditions for this Windows binary build",
+)
+# C libraries bundled into official PSF Windows Python whose licenses are not
+# appended to Python's own LICENSE.txt.
+WINDOWS_EXTRA_PYTHON_NOTICES = (
+    "LICENSE.expat.txt",
+    "LICENSE.liblzma.txt",
+    "LICENSE.mpdecimal.txt",
+    "LICENSE.zlib-ng.txt",
+)
 # The Python packages inside the app, and the license files each one ships.
 # PyInstaller's bootloader and runtime hooks are part of every frozen app.
 BUNDLED_PACKAGES: dict[str, tuple[str, ...]] = {
@@ -60,22 +76,120 @@ def project_version() -> str:
     return match.group(1)
 
 
+def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
+    """Query Windows Authenticode signatures for one or more files."""
+    if not paths:
+        return []
+    script = (
+        "[Console]::InputEncoding = [Text.Encoding]::UTF8; "
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+        "$paths = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
+        "$results = @(foreach ($p in $paths) { "
+        "  $sig = Get-AuthenticodeSignature -LiteralPath ([string]$p); "
+        "  [PSCustomObject]@{ "
+        "    path = [string]$p; "
+        "    status = $sig.Status.ToString(); "
+        "    signature_type = $sig.SignatureType.ToString(); "
+        "    subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' } "
+        "  } "
+        "}); "
+        "ConvertTo-Json -InputObject $results -Compress"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        input=json.dumps([str(path) for path in paths]),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Could not inspect Windows Authenticode signatures: {result.stderr.strip()}"
+        )
+    parsed = json.loads(result.stdout) if result.stdout.strip() else []
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if len(parsed) != len(paths):
+        raise RuntimeError(
+            f"Expected {len(paths)} Authenticode signature results, got {len(parsed)}"
+        )
+    return parsed
+
+
+def windows_python_license() -> Path:
+    return Path(sys.base_prefix) / "LICENSE.txt"
+
+
+def check_windows_python(expected: str) -> None:
+    base = Path(sys.base_prefix)
+    hint = (
+        f"Install Python {expected} (64-bit) from python.org and run with "
+        f"`uv run --no-managed-python --python {expected} --group build python "
+        "scripts/build_app.py --libreoffice-msi LibreOffice.msi`."
+    )
+    license_path = windows_python_license()
+    if not license_path.is_file():
+        raise SystemExit(
+            f"This Windows Python ({base}) has no LICENSE.txt, so it does not look "
+            f"like an official Python Software Foundation distribution. {hint}"
+        )
+    license_text = license_path.read_text(encoding="utf-8", errors="replace")
+    missing_markers = [m for m in WINDOWS_LICENSE_MARKERS if m not in license_text]
+    if missing_markers:
+        raise SystemExit(
+            f"{license_path} does not look like an official Windows PSF Python license "
+            f"(missing {missing_markers!r}). {hint}"
+        )
+
+    dll_name = f"python{sys.version_info.major}{sys.version_info.minor}.dll"
+    required = [base / "python.exe", base / dll_name, base / "DLLs" / "_ctypes.pyd"]
+    missing = [str(path) for path in required if not path.is_file()]
+    if missing:
+        raise SystemExit(
+            f"Expected official Windows Python binaries are missing: {missing}. {hint}"
+        )
+
+    bad = [
+        f"{Path(rec['path']).name} ({rec['status']}, {rec['signature_type']}, {rec['subject'] or 'unsigned'})"
+        for rec in authenticode_signatures(required)
+        if rec["status"] != "Valid"
+        or rec["signature_type"] != "Authenticode"
+        or PSF_SIGNER not in rec["subject"]
+    ]
+    if bad:
+        raise SystemExit(
+            "Windows builds require an official Python Software Foundation Python with "
+            f"Authenticode-signed binaries (not uv-managed Python). Failed checks: "
+            f"{', '.join(bad)}. {hint}"
+        )
+
+
 def check_python() -> None:
+    expected = python_notices_version()
     try:
         import tkinter  # noqa: F401
     except ImportError:
+        if sys.platform == "win32":
+            raise SystemExit(
+                "This Python has no Tk, so the app window cannot be built. Install "
+                f"official Python {expected} from python.org with Tcl/Tk and run with "
+                f"`uv run --no-managed-python --python {expected} --group build python "
+                "scripts/build_app.py --libreoffice-msi LibreOffice.msi`."
+            ) from None
         raise SystemExit(
             "This Python has no Tk, so the app window cannot be built. Run with "
             "`uv run --managed-python --group build python scripts/build_app.py`."
         ) from None
     # The bundled Python's notices are only right for the build they came from.
-    expected = python_notices_version()
     if platform.python_version() != expected:
         raise SystemExit(
             f"The Python notices in licenses/python are for Python {expected}, not "
             f"{platform.python_version()}. Build with `--python {expected}`, or refresh "
             "them with scripts/update_python_notices.py."
         )
+    if sys.platform == "win32":
+        check_windows_python(expected)
 
 
 def python_notices_version() -> str:
@@ -83,9 +197,17 @@ def python_notices_version() -> str:
     return source.split()[1]
 
 
-def notice_names() -> list[str]:
+def notice_names(platform_name: str | None = None) -> list[str]:
     """The files every packaged app carries in its Licenses folder."""
-    python = sorted(f"Python/{path.name}" for path in PYTHON_NOTICES.glob("LICENSE.*.txt"))
+    if platform_name is None:
+        platform_name = sys.platform
+    if platform_name == "win32":
+        python = [
+            "Python/LICENSE.txt",
+            *(f"Python/{name}" for name in WINDOWS_EXTRA_PYTHON_NOTICES),
+        ]
+    else:
+        python = sorted(f"Python/{path.name}" for path in PYTHON_NOTICES.glob("LICENSE.*.txt"))
     return ["DocZap.txt", *(f"{name}.txt" for name in BUNDLED_PACKAGES), "Tk.txt", *python]
 
 
@@ -93,9 +215,19 @@ def copy_license_notices(destination: Path) -> None:
     destination.mkdir()
     shutil.copyfile(PROJECT_ROOT / "LICENSE", destination / "DocZap.txt")
     shutil.copyfile(PROJECT_ROOT / "licenses" / "Tk.txt", destination / "Tk.txt")
-    # uv-managed Python, with the libraries built into it (OpenSSL, SQLite, Tcl
-    # and others), as listed by python-build-standalone.
-    shutil.copytree(PYTHON_NOTICES, destination / "Python", ignore=shutil.ignore_patterns("SOURCE.txt"))
+    if sys.platform == "win32":
+        # Official PSF Windows Python ships its own LICENSE.txt (covering PSF,
+        # Microsoft Distributable Code, bzip2, libffi, zstd, OpenSSL, Tcl, and
+        # Tk). Supplement it with the remaining C libraries bundled into it.
+        python_dir = destination / "Python"
+        python_dir.mkdir()
+        shutil.copyfile(windows_python_license(), python_dir / "LICENSE.txt")
+        for filename in WINDOWS_EXTRA_PYTHON_NOTICES:
+            shutil.copyfile(PYTHON_NOTICES / filename, python_dir / filename)
+    else:
+        # uv-managed Python, with the libraries built into it (OpenSSL, SQLite,
+        # Tcl and others), as listed by python-build-standalone.
+        shutil.copytree(PYTHON_NOTICES, destination / "Python", ignore=shutil.ignore_patterns("SOURCE.txt"))
     for component, filenames in BUNDLED_PACKAGES.items():
         package = distribution(component)
         parts = []
