@@ -1,14 +1,15 @@
 """Refresh licenses/python from the python-build-standalone release the app is built with.
 
-The packaged apps contain uv-managed Python, which comes from
+The macOS app contains uv-managed Python, which comes from
 python-build-standalone with OpenSSL, SQLite, Tcl and other libraries built in.
 Its install-only archives leave out their license texts, so this script takes
 them from the matching "full" archive, after checking the archive's SHA-256
-against the digest GitHub publishes for it.
+against the digest GitHub publishes for it. The Windows app uses official PSF
+Python's own LICENSE.txt plus the supplementary C-library notices from here.
 
     uv run --python 3.14 python scripts/update_python_notices.py 3.14.10 20261110
 
-Then set APP_PYTHON in .github/workflows/tests.yml to the same version.
+Then update the pinned Python version in .github/workflows/tests.yml.
 """
 
 from __future__ import annotations
