@@ -16,7 +16,7 @@ INSTALLER = Path(__file__).resolve().parents[1] / "install.sh"
 @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires POSIX")
 class InstallerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(prefix="doczap installer ")
+        self.temp = tempfile.TemporaryDirectory(prefix="kerf installer ")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.apps = self.root / "Applications with spaces"
@@ -37,8 +37,8 @@ class InstallerTests(unittest.TestCase):
         self.env.update(
             PATH=f"{self.bin}{os.pathsep}{self.env['PATH']}",
             HOME=str(self.root),
-            DOCZAP_APPS_DIR=str(self.apps),
-            DOCZAP_ZIP_URL="https://example.invalid/test.zip",
+            KERF_APPS_DIR=str(self.apps),
+            KERF_ZIP_URL="https://example.invalid/test.zip",
             FIXTURE=str(self.fixture),
             REAL_MV=shutil.which("mv") or "mv",
         )
@@ -60,7 +60,7 @@ class InstallerTests(unittest.TestCase):
             '''
 case "$1" in
     */Kerf.app)
-        if [ "$1" != "$DOCZAP_APPS_DIR/Kerf.app" ]; then
+        if [ "$1" != "$KERF_APPS_DIR/Kerf.app" ]; then
             if [ "${SIGNAL_ON_INSTALL:-0}" = 1 ]; then
                 kill -TERM "$PPID"
                 exit 1
@@ -153,7 +153,7 @@ exec "$REAL_MV" "$@"
         result = self.run_installer(FAIL_INSTALL="1", FAIL_RESTORE="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.app.exists())
-        backups = list(self.apps.glob(".doczap-install.*/previous.app"))
+        backups = list(self.apps.glob(".kerf-install.*/previous.app"))
         self.assertEqual(len(backups), 1)
         self.assertEqual((backups[0] / "version").read_text(), "old")
         self.assertIn(str(backups[0]), result.stderr)

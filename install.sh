@@ -1,15 +1,18 @@
 #!/bin/sh
 # Install or update Kerf on macOS:
 #
-#   curl -fsSL https://raw.githubusercontent.com/arielr550/doczap/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/arielr550/kerf/main/install.sh | sh
 #
 # Downloads the latest release into /Applications (or ~/Applications when
 # /Applications is not writable).
 
 set -eu
 
-REPO=arielr550/doczap
-ZIP_URL=${DOCZAP_ZIP_URL:-https://github.com/$REPO/releases/latest/download/Kerf-macos-arm64.zip}
+REPO=arielr550/kerf
+# Honor existing overrides so older scripts still target the intended folder and archive.
+KERF_APPS_DIR=${KERF_APPS_DIR:-${DOCZAP_APPS_DIR:-}}
+KERF_ZIP_URL=${KERF_ZIP_URL:-${DOCZAP_ZIP_URL:-}}
+ZIP_URL=${KERF_ZIP_URL:-https://github.com/$REPO/releases/latest/download/Kerf-macos-arm64.zip}
 
 if [ "$(uname -s)" != Darwin ]; then
     echo "This installer is for macOS. For Windows, download Kerf-windows-x64.zip from"
@@ -21,8 +24,8 @@ if [ "$(uname -m)" != arm64 ]; then
     exit 1
 fi
 
-if [ -n "${DOCZAP_APPS_DIR:-}" ]; then
-    APPS_DIR=$DOCZAP_APPS_DIR
+if [ -n "${KERF_APPS_DIR:-}" ]; then
+    APPS_DIR=$KERF_APPS_DIR
 elif [ -w /Applications ]; then
     APPS_DIR=/Applications
 else
@@ -42,6 +45,7 @@ if [ -L "$APP" ] || { [ -e "$APP" ] && [ ! -d "$APP" ]; }; then
 fi
 
 # Serialize installers so an update cannot move another update's app or backup.
+# Share the lock with earlier installers during the migration.
 LOCK_DIR=$APPS_DIR/.doczap-install.lock
 if ! mkdir "$LOCK_DIR"; then
     echo "Another install may be running. If it stopped, remove $LOCK_DIR and retry." >&2
@@ -76,7 +80,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Stage on the destination filesystem so the final moves are renames, not copies.
-STAGE_DIR=$(mktemp -d "$APPS_DIR/.doczap-install.XXXXXX")
+STAGE_DIR=$(mktemp -d "$APPS_DIR/.kerf-install.XXXXXX")
 echo "Downloading Kerf…"
 curl -fsSL -o "$STAGE_DIR/Kerf.zip" "$ZIP_URL"
 ditto -x -k "$STAGE_DIR/Kerf.zip" "$STAGE_DIR"

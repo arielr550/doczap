@@ -85,7 +85,7 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
         return []
     script = (
         "$ErrorActionPreference = 'Stop'; "
-        "$paths = Get-Content -LiteralPath $env:DOCZAP_SIG_PATHS -Raw -Encoding UTF8 | ConvertFrom-Json; "
+        "$paths = Get-Content -LiteralPath $env:KERF_SIG_PATHS -Raw -Encoding UTF8 | ConvertFrom-Json; "
         "$results = @(foreach ($p in $paths) { "
         "  $sig = Get-AuthenticodeSignature -LiteralPath ([string]$p); "
         "  [PSCustomObject]@{ "
@@ -96,7 +96,7 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
         "  } "
         "}); "
         "$json = ConvertTo-Json -InputObject $results -Compress; "
-        "[IO.File]::WriteAllText($env:DOCZAP_SIG_OUT, $json, [Text.UTF8Encoding]::new($false))"
+        "[IO.File]::WriteAllText($env:KERF_SIG_OUT, $json, [Text.UTF8Encoding]::new($false))"
     )
     with tempfile.TemporaryDirectory(prefix="kerf-sig-") as temporary:
         paths_file = Path(temporary) / "paths.json"
@@ -105,8 +105,8 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
         # PowerShell 7 (pwsh) exports its own PSModulePath, which breaks module
         # autoloading in Windows PowerShell 5.1 (powershell.exe).
         env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
-        env["DOCZAP_SIG_PATHS"] = str(paths_file)
-        env["DOCZAP_SIG_OUT"] = str(out_file)
+        env["KERF_SIG_PATHS"] = str(paths_file)
+        env["KERF_SIG_OUT"] = str(out_file)
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
             env=env,
@@ -447,9 +447,9 @@ def write_libreoffice_source_notice(libreoffice: Path, notices: Path) -> None:
     version = subprocess.check_output(
         [
             "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-            "(Get-Item -LiteralPath $env:DOCZAP_SOFFICE).VersionInfo.ProductVersion",
+            "(Get-Item -LiteralPath $env:KERF_SOFFICE).VersionInfo.ProductVersion",
         ],
-        env={**os.environ, "DOCZAP_SOFFICE": str(soffice)},
+        env={**os.environ, "KERF_SOFFICE": str(soffice)},
         text=True,
     ).strip()
     if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version) is None:
