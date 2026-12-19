@@ -10,21 +10,21 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from doczap.conversion import convert_document
-from doczap.process import ConversionCancelled
-from doczap.utils.file_ops import file_identity
-from doczap.utils.save_pdf import rename_without_replace
+from kerf.conversion import convert_document
+from kerf.process import ConversionCancelled
+from kerf.utils.file_ops import file_identity
+from kerf.utils.save_pdf import rename_without_replace
 
 
 class FileSafetyTests(unittest.TestCase):
     def setUp(self) -> None:
-        folder = tempfile.TemporaryDirectory(prefix="doczap_safety_")
+        folder = tempfile.TemporaryDirectory(prefix="kerf_safety_")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve()
         self.source = self.folder / "report.docx"
         self.source.write_bytes(b"original document")
         self.output = self.source.with_suffix(".pdf")
-        lookup = patch("doczap.converters.libreoffice.find_soffice", return_value="soffice")
+        lookup = patch("kerf.converters.libreoffice.find_soffice", return_value="soffice")
         lookup.start()
         self.addCleanup(lookup.stop)
 
@@ -33,7 +33,7 @@ class FileSafetyTests(unittest.TestCase):
         return subprocess.CompletedProcess([], 0, "", "")
 
     def convert(self, *, overwrite=False, output=None):
-        with patch("doczap.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=self.render):
+        with patch("kerf.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=self.render):
             return convert_document(self.source, output, overwrite=overwrite)
 
     def make_symlink(self, target: Path) -> None:
@@ -80,7 +80,7 @@ class FileSafetyTests(unittest.TestCase):
             seen.append(folder.parent)
             return self.render(source, folder)
 
-        with patch("doczap.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
+        with patch("kerf.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
             convert_document(self.source)
         self.assertEqual(seen, [self.folder])
         self.assertEqual(self.output.read_bytes(), b"%PDF-new")
@@ -91,7 +91,7 @@ class FileSafetyTests(unittest.TestCase):
             self.output.write_bytes(b"another process's PDF")
             return self.render(source, folder)
 
-        with patch("doczap.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
+        with patch("kerf.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
             with self.assertRaises(FileExistsError):
                 convert_document(self.source)
         self.assertEqual(self.output.read_bytes(), b"another process's PDF")
@@ -104,7 +104,7 @@ class FileSafetyTests(unittest.TestCase):
             self.output.write_bytes(b"another process's PDF")
             return self.render(source, folder)
 
-        with patch("doczap.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
+        with patch("kerf.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
             with self.assertRaisesRegex(FileExistsError, "changed after you chose to replace"):
                 convert_document(self.source, overwrite=True, replace_only=agreed)
         self.assertEqual(self.output.read_bytes(), b"another process's PDF")
@@ -124,7 +124,7 @@ class FileSafetyTests(unittest.TestCase):
                 return False
             return True
 
-        with patch("doczap.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
+        with patch("kerf.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = list(pool.map(lambda _: convert(), range(2)))
         self.assertEqual(sorted(results), [False, True])
@@ -132,7 +132,7 @@ class FileSafetyTests(unittest.TestCase):
 
     def test_failed_replacement_preserves_existing_pdf_and_cleans_staging(self) -> None:
         self.output.write_bytes(b"old PDF")
-        with patch("doczap.utils.save_pdf.os.replace", side_effect=OSError(errno.ENOSPC, "Disk full")):
+        with patch("kerf.utils.save_pdf.os.replace", side_effect=OSError(errno.ENOSPC, "Disk full")):
             with self.assertRaises(OSError):
                 self.convert(overwrite=True)
         self.assertEqual(self.output.read_bytes(), b"old PDF")
@@ -147,7 +147,7 @@ class FileSafetyTests(unittest.TestCase):
             cancel.set()
             return result
 
-        with patch("doczap.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
+        with patch("kerf.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
             with self.assertRaises(ConversionCancelled):
                 convert_document(self.source, overwrite=True, cancel=cancel)
         self.assertEqual(self.output.read_bytes(), b"old PDF")
@@ -166,7 +166,7 @@ class FileSafetyTests(unittest.TestCase):
             self.make_symlink(self.source)
             return self.render(source, folder)
 
-        with patch("doczap.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
+        with patch("kerf.converters.libreoffice.LibreOfficeConverter._run_soffice", side_effect=render):
             with self.assertRaisesRegex(ValueError, "symbolic link"):
                 convert_document(self.source, overwrite=True)
         self.assertEqual(self.source.read_bytes(), b"original document")
@@ -189,8 +189,8 @@ class FileSafetyTests(unittest.TestCase):
                 output = self.folder / f"out-{idx}.pdf"
                 native = Mock(return_value=-1)
                 libc = Mock(renameat2=native, renamex_np=native)
-                with patch("doczap.utils.save_pdf.ctypes.CDLL", return_value=libc), patch(
-                    "doczap.utils.save_pdf.ctypes.get_errno", return_value=err
+                with patch("kerf.utils.save_pdf.ctypes.CDLL", return_value=libc), patch(
+                    "kerf.utils.save_pdf.ctypes.get_errno", return_value=err
                 ):
                     rename_without_replace(produced, output)
                     with self.assertRaises(FileExistsError):
@@ -203,9 +203,9 @@ class FileSafetyTests(unittest.TestCase):
         produced.write_bytes(b"%PDF-new")
         native = Mock(return_value=-1)
         libc = Mock(renameat2=native, renamex_np=native)
-        with patch("doczap.utils.save_pdf.ctypes.CDLL", return_value=libc), patch(
-            "doczap.utils.save_pdf.ctypes.get_errno", return_value=errno.ENOTSUP
-        ), patch("doczap.utils.save_pdf.os.link", side_effect=OSError(errno.ENOTSUP, "No hard links")):
+        with patch("kerf.utils.save_pdf.ctypes.CDLL", return_value=libc), patch(
+            "kerf.utils.save_pdf.ctypes.get_errno", return_value=errno.ENOTSUP
+        ), patch("kerf.utils.save_pdf.os.link", side_effect=OSError(errno.ENOTSUP, "No hard links")):
             with self.assertRaisesRegex(OSError, "Choose another output folder"):
                 rename_without_replace(produced, self.output)
         self.assertFalse(self.output.exists())

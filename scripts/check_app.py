@@ -1,6 +1,6 @@
-"""Check a frozen app: its signatures, license notices, and real conversions and merges.
+"""Check a frozen app: its signatures, license notices, and real PDF workflows.
 
-Usage: uv run python scripts/check_app.py dist/DocZap/DocZap.exe
+Usage: uv run python scripts/check_app.py dist/Kerf/Kerf.exe
 
 On Windows, set LIBREOFFICE_BUILD to the bundled build, such as 26.2.7.3.
 """
@@ -15,9 +15,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
-# Reuse the small DOCX fixture. Only the child app converts and merges.
+# Reuse the small DOCX fixture. Only the child app runs the workflows.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from build_app import (
     PSF_SIGNER,
@@ -30,12 +31,17 @@ from test_integration import write_minimal_docx
 WINDOWS_BINARY_SUFFIXES = {".exe", ".dll", ".pyd"}
 MICROSOFT_SIGNER = "O=Microsoft Corporation"
 # Non-Python binaries outside LibreOffice that are not signed by PSF or Microsoft.
-# If any of them is later signed (for example DocZap.exe via SignPath), a valid
+# If any of them is later signed (for example Kerf.exe via SignPath), a valid
 # signature is accepted too.
 WINDOWS_ALLOWED_UNSIGNED = (
-    "doczap.exe",
+    "kerf.exe",
     "_internal/cryptography/hazmat/bindings/_rust.pyd",
     "_internal/_cffi_backend.*.pyd",
+    # Native codecs and image extensions in the pinned Pillow wheel.
+    *(f"_internal/pil/_{module}.cp314-win_amd64.pyd" for module in (
+        "avif", "imaging", "imagingcms", "imagingft", "imagingmath",
+        "imagingmorph", "imagingtk", "webp",
+    )),
 )
 WINDOWS_REQUIRED_PSF_BINARIES = (
     "_internal/python3.dll",
@@ -170,7 +176,7 @@ def main() -> None:
     def convert(source: Path, output: Path, *, overwrite: bool = False) -> int:
         return run("--check-convert", str(source), str(output), *(["--overwrite"] if overwrite else []))
 
-    with tempfile.TemporaryDirectory(prefix="doczap frozen check ") as temporary:
+    with tempfile.TemporaryDirectory(prefix="kerf frozen check ") as temporary:
         folder = Path(temporary)
         source = folder / "résumé draft.docx"
         output = folder / "converted report.pdf"
@@ -191,10 +197,16 @@ def main() -> None:
         if source.read_bytes() != original:
             raise RuntimeError("The packaged app modified the source DOCX")
 
-        # Merge two real PDFs, the second one converted by the app as well.
-        second = folder / "second.pdf"
-        if convert(source, second) != 0:
-            raise RuntimeError("The packaged app could not convert a second DOCX")
+        # Use the image PDF as the second merge input, exercising the frozen codecs.
+        jpeg = folder / "portrait.jpg"
+        png = folder / "landscape.png"
+        Image.new("RGB", (20, 40), "red").save(jpeg)
+        Image.new("RGBA", (40, 20), "blue").save(png)
+        second = folder / "photos.pdf"
+        if run("--check-photos", str(second), str(jpeg), str(png)) != 0:
+            raise RuntimeError("The packaged app could not combine images")
+        if len(PdfReader(second).pages) != 2:
+            raise RuntimeError("The packaged image PDF lost pages")
         # Also verify an AES-encrypted PDF with an empty user password merges.
         aes_pdf = folder / "aes-restricted.pdf"
         aes_writer = PdfWriter()
@@ -212,10 +224,18 @@ def main() -> None:
         if run("--check-merge", str(merged), str(output), str(second)) == 0 or merged.read_bytes() != merged_pdf:
             raise RuntimeError("The packaged app replaced a merged PDF without consent")
 
-        expected = sorted([source.name, output.name, second.name, aes_pdf.name, merged.name])
+        parts = folder / "split"
+        parts.mkdir()
+        if run("--check-split", str(merged), str(parts)) != 0:
+            raise RuntimeError("The packaged app could not split the merged PDF")
+        files = list(parts.iterdir())
+        if len(files) != expected_pages or any(len(PdfReader(path).pages) != 1 for path in files):
+            raise RuntimeError("The packaged split produced unexpected pages")
+
+        expected = sorted(path.name for path in (source, output, jpeg, png, second, aes_pdf, merged, parts))
         if sorted(path.name for path in folder.iterdir()) != expected:
             raise RuntimeError("The packaged app left temporary files")
-    print("Packaged conversion and merge checks passed", flush=True)
+    print("Packaged PDF workflow checks passed", flush=True)
 
 
 if __name__ == "__main__":

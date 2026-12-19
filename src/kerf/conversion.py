@@ -3,10 +3,10 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from doczap.converters.base import Converter
-from doczap.converters.libreoffice import LibreOfficeConverter
-from doczap.process import check_cancelled
-from doczap.utils.file_ops import FileIdentity, ensure_supported_input, validate_input_path, validate_output_path
+from kerf.converters.base import Converter
+from kerf.converters.libreoffice import LibreOfficeConverter
+from kerf.process import check_cancelled
+from kerf.utils.file_ops import FileIdentity, ensure_supported_input, validate_input_path, validate_output_path
 
 
 def default_output_path(input_path: Path) -> Path:

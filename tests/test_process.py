@@ -13,7 +13,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
-from doczap.process import ConversionCancelled, _wait_group, renderer_environment, run_process
+from kerf.process import ConversionCancelled, _wait_group, renderer_environment, run_process
 
 
 def alive(pid: int) -> bool:
@@ -123,7 +123,7 @@ class ProcessTests(unittest.TestCase):
         self.assert_tree_stopped()
 
     def test_profile_is_released_after_tree_stops_and_can_be_reused(self) -> None:
-        from doczap.converters.libreoffice import LibreOfficeConverter
+        from kerf.converters.libreoffice import LibreOfficeConverter
         released = []
         @contextmanager
         def profile():
@@ -134,20 +134,20 @@ class ProcessTests(unittest.TestCase):
                 released.append(True)
         def renderer(command, **kwargs):
             return run_process(self.command(), **kwargs)
-        with patch("doczap.converters.libreoffice.find_soffice", return_value=sys.executable):
+        with patch("kerf.converters.libreoffice.find_soffice", return_value=sys.executable):
             converter = LibreOfficeConverter(timeout_seconds=5)
-        with patch("doczap.converters.libreoffice.libreoffice_profile", profile):
-            with patch("doczap.converters.libreoffice.run_process", side_effect=renderer):
+        with patch("kerf.converters.libreoffice.libreoffice_profile", profile):
+            with patch("kerf.converters.libreoffice.run_process", side_effect=renderer):
                 with self.assertRaisesRegex(RuntimeError, "timed out"):
                     converter._run_soffice(Path("source.docx"), self.folder)
-            with patch("doczap.converters.libreoffice.run_process", return_value=subprocess.CompletedProcess([], 0, "", "")):
+            with patch("kerf.converters.libreoffice.run_process", return_value=subprocess.CompletedProcess([], 0, "", "")):
                 converter._run_soffice(Path("source.docx"), self.folder)
         self.assertEqual(len(released), 2)
 
     def test_cancel_before_start_does_not_launch(self) -> None:
         cancel = threading.Event()
         cancel.set()
-        with patch("doczap.process.subprocess.Popen") as spawn:
+        with patch("kerf.process.subprocess.Popen") as spawn:
             with self.assertRaises(ConversionCancelled):
                 run_process(self.command(), timeout=5, env=dict(os.environ), cancel=cancel)
         spawn.assert_not_called()
@@ -156,7 +156,7 @@ class ProcessTests(unittest.TestCase):
     def test_cli_interrupt_stops_renderer_tree(self) -> None:
         runner = self.folder / "interrupt.py"
         runner.write_text(
-            "import os, sys\nfrom doczap.process import run_process\n"
+            "import os, sys\nfrom kerf.process import run_process\n"
             "run_process(sys.argv[1:], timeout=60, env=dict(os.environ))\n")
         process = subprocess.Popen([sys.executable, str(runner), *self.command()],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -206,13 +206,13 @@ class ProcessGroupStateTests(unittest.TestCase):
     def test_permission_error_distinguishes_exited_and_live_groups(self) -> None:
         process = Mock(pid=123)
         exited = subprocess.CompletedProcess([], 0, "123 Z\n456 S\n", "")
-        with patch("doczap.process.os.killpg", side_effect=PermissionError()), patch(
-            "doczap.process.subprocess.run", return_value=exited
+        with patch("kerf.process.os.killpg", side_effect=PermissionError()), patch(
+            "kerf.process.subprocess.run", return_value=exited
         ):
             self.assertTrue(_wait_group(process, 0.1))
 
         live = subprocess.CompletedProcess([], 0, "123 Z\n123 S\n", "")
-        with patch("doczap.process.os.killpg", side_effect=PermissionError()), patch(
-            "doczap.process.subprocess.run", return_value=live
+        with patch("kerf.process.os.killpg", side_effect=PermissionError()), patch(
+            "kerf.process.subprocess.run", return_value=live
         ):
             self.assertFalse(_wait_group(process, 0.05))

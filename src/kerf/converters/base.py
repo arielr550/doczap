@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 
-from doczap.utils.file_ops import FileIdentity
+from kerf.utils.file_ops import FileIdentity
 
 
 class Converter(ABC):

@@ -10,11 +10,11 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from doczap.converters.base import Converter
-from doczap.process import check_cancelled, run_process
-from doczap.utils.file_ops import FileIdentity, validate_output_path
-from doczap.utils.save_pdf import save_pdf
-from doczap.system import (
+from kerf.converters.base import Converter
+from kerf.process import check_cancelled, run_process
+from kerf.utils.file_ops import FileIdentity, validate_output_path
+from kerf.utils.save_pdf import save_pdf
+from kerf.system import (
     bundled_soffice,
     cache_dir,
     soffice_candidates,
@@ -69,7 +69,7 @@ ET.register_namespace("xs", XS_NS)
 ET.register_namespace("xsi", XSI_NS)
 
 # LibreOffice downloads images that a document only links to on the web while
-# rendering it, and can check for updates. Block both in DocZap's profile.
+# rendering it, and can check for updates. Block both in Kerf's profile.
 PROFILE_SETTINGS: tuple[tuple[str, str, str, str | None], ...] = (
     ("/org.openoffice.Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true", None),
     (
@@ -167,7 +167,7 @@ def libreoffice_profile() -> Iterator[Path]:
             profile = cache
         else:
             profile = Path(
-                stack.enter_context(tempfile.TemporaryDirectory(prefix="doczap_lo_profile_"))
+                stack.enter_context(tempfile.TemporaryDirectory(prefix="kerf_lo_profile_"))
             )
         block_remote_links(profile)
         yield profile
@@ -195,7 +195,7 @@ class LibreOfficeConverter(Converter):
 
         # Always render into an empty directory: LibreOffice can exit 0 without
         # writing anything, so an existing PDF at dst must never count as output.
-        with tempfile.TemporaryDirectory(prefix=".doczap_", dir=dst.parent) as temp_dir:
+        with tempfile.TemporaryDirectory(prefix=".kerf_", dir=dst.parent) as temp_dir:
             temp_dir_path = Path(temp_dir)
             result = self._run_soffice(src, temp_dir_path, cancel=cancel)
             produced = temp_dir_path / f"{src.stem}.pdf"

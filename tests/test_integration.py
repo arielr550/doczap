@@ -10,8 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from doczap.conversion import convert_document
-from doczap.converters.libreoffice import find_soffice
+from kerf.conversion import convert_document
+from kerf.converters.libreoffice import find_soffice
 
 CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -27,7 +27,7 @@ RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 DOCUMENT = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:body><w:p><w:r><w:t>Hello from DocZap</w:t></w:r></w:p></w:body>
+<w:body><w:p><w:r><w:t>Hello from Kerf</w:t></w:r></w:p></w:body>
 </w:document>"""
 
 LINKED_IMAGE_DOCUMENT = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -50,7 +50,7 @@ LINKED_IMAGE_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </Relationships>"""
 
 
-PLAIN_PARAGRAPH = "<w:p><w:r><w:t>Hello from DocZap</w:t></w:r></w:p>"
+PLAIN_PARAGRAPH = "<w:p><w:r><w:t>Hello from Kerf</w:t></w:r></w:p>"
 
 # A font every installation of the system has, and its name inside a PDF.
 SYSTEM_FONTS = {
@@ -98,7 +98,7 @@ class LibreOfficeIntegrationTests(unittest.TestCase):
 
             profile_cache = Path(temp_dir) / "cache" / "lo-profile"
             with (
-                patch("doczap.converters.libreoffice.profile_cache_dir", return_value=profile_cache),
+                patch("kerf.converters.libreoffice.profile_cache_dir", return_value=profile_cache),
                 ThreadPoolExecutor(max_workers=2) as pool,
             ):
                 outputs = list(pool.map(convert_document, docs))
@@ -153,7 +153,7 @@ class LibreOfficeIntegrationTests(unittest.TestCase):
                 )
 
             profile_cache = Path(temp_dir) / "cache" / "lo-profile"
-            with patch("doczap.converters.libreoffice.profile_cache_dir", return_value=profile_cache):
+            with patch("kerf.converters.libreoffice.profile_cache_dir", return_value=profile_cache):
                 output_path = convert_document(input_path)
 
             self.assertTrue(output_path.read_bytes().startswith(b"%PDF"))

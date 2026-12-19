@@ -17,7 +17,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-APP_NAME = "doczap"
+APP_NAME = "kerf"
 
 
 def soffice_candidates(platform: str = sys.platform) -> list[Path]:
@@ -41,7 +41,7 @@ def soffice_candidates(platform: str = sys.platform) -> list[Path]:
 
 
 def bundled_soffice(platform: str = sys.platform) -> Path | None:
-    """The LibreOffice that the Windows build ships next to DocZap.exe, if any."""
+    """The LibreOffice that the Windows build ships next to Kerf.exe, if any."""
     if platform == "win32" and getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "LibreOffice" / "program" / "soffice.exe"
     return None
@@ -59,7 +59,7 @@ def soffice_environment(platform: str = sys.platform) -> dict[str, str]:
 
 
 def cache_dir(platform: str = sys.platform) -> Path:
-    """Per-user cache directory for DocZap."""
+    """Per-user cache directory for Kerf."""
     if platform == "darwin":
         base = Path.home() / "Library" / "Caches"
     elif platform == "win32":

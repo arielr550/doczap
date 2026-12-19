@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from doczap.batch import Job, Result, format_summary, plan_jobs, run_jobs
-from doczap.process import ConversionCancelled
+from kerf.batch import Job, Result, format_summary, plan_jobs, run_jobs
+from kerf.process import ConversionCancelled
 
 
 def fake_convert(source, output, *, overwrite=False, replace_only=None, cancel=None):
@@ -32,7 +32,7 @@ class BatchTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             jobs = plan_jobs([Path(temp_dir) / "bad.docx", Path(temp_dir) / "good.docx"])
-            with patch("doczap.batch.convert_document", side_effect=convert):
+            with patch("kerf.batch.convert_document", side_effect=convert):
                 result = run_jobs(jobs)
 
         self.assertEqual([job.source.name for job in result.converted], ["good.docx"])
@@ -49,11 +49,11 @@ class BatchTests(unittest.TestCase):
             for label, platform_name, sources in cases:
                 with self.subTest(case=label):
                     jobs = plan_jobs(sources, out)
-                    with patch("doczap.batch.convert_document", side_effect=fake_convert) as convert:
+                    with patch("kerf.batch.convert_document", side_effect=fake_convert) as convert:
                         if platform_name is None:
                             result = run_jobs(jobs)
                         else:
-                            with patch("doczap.batch.sys.platform", platform_name):
+                            with patch("kerf.batch.sys.platform", platform_name):
                                 result = run_jobs(jobs)
                     self.assertEqual(convert.call_count, 1)
                     self.assertEqual(len(result.converted), 1)
@@ -62,7 +62,7 @@ class BatchTests(unittest.TestCase):
     def test_replace_choice_is_passed_on(self) -> None:
         identity = (1, 2, 3, 4)
         job = Job(Path("/a/report.docx"), Path("/a/report.pdf"), replace_only=identity)
-        with patch("doczap.batch.convert_document") as convert:
+        with patch("kerf.batch.convert_document") as convert:
             run_jobs([job])
         convert.assert_called_once_with(
             job.source, job.output, overwrite=True, replace_only=identity, cancel=None
@@ -72,7 +72,7 @@ class BatchTests(unittest.TestCase):
         # Pre-set cancel skips everything.
         cancel = threading.Event()
         cancel.set()
-        with patch("doczap.batch.convert_document") as convert:
+        with patch("kerf.batch.convert_document") as convert:
             result = run_jobs(plan_jobs([Path("a.docx")]), cancel=cancel)
         convert.assert_not_called()
         self.assertTrue(result.cancelled)
@@ -80,7 +80,7 @@ class BatchTests(unittest.TestCase):
 
         # Cancel mid-job aborts without error.
         cancel.clear()
-        with patch("doczap.batch.convert_document", side_effect=ConversionCancelled()) as convert:
+        with patch("kerf.batch.convert_document", side_effect=ConversionCancelled()) as convert:
             result = run_jobs(plan_jobs([Path("a.docx"), Path("b.docx")]), cancel=cancel)
         self.assertEqual(convert.call_count, 1)
         self.assertTrue(result.cancelled)
@@ -90,7 +90,7 @@ class BatchTests(unittest.TestCase):
         def cancel_after_first(source, output, **kwargs):
             cancel.set()
 
-        with patch("doczap.batch.convert_document", side_effect=cancel_after_first) as convert:
+        with patch("kerf.batch.convert_document", side_effect=cancel_after_first) as convert:
             result = run_jobs(plan_jobs([Path("a.docx"), Path("b.docx")]), cancel=cancel)
         self.assertEqual(convert.call_count, 1)
         self.assertEqual([job.source.name for job in result.converted], ["a.docx"])

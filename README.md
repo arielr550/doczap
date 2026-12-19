@@ -1,59 +1,44 @@
-# DocZap
+# Kerf
 
-Convert Word documents to PDF and merge PDFs on your computer. DocZap uses
-LibreOffice for conversion and copies pages directly when merging PDFs.
+Merge and split PDFs or turn photos into a single PDF, right on your computer.
+No uploads, accounts, or telemetry. Merge and Split copy pages directly, so
+there’s no wait for rendering and text stays selectable.
 
-## Download
+- **Merge PDFs** — Add two or more PDFs and arrange them in order.
+- **Split PDF** — Leave ranges blank for one file per page, or enter
+  `1-3, 4, 5-7` for three files. Only the pages you list are included.
+- **Photos to PDF** — Arrange JPEG, PNG, WebP, BMP, GIF, or TIFF files.
+  Each becomes one page. For multi-frame images, only the first frame is used.
+- **DOCX to PDF** — Convert Word documents individually or in batches.
 
-| Platform | Get started |
-| --- | --- |
-| Mac with Apple silicon | Download [DocZap for macOS](https://github.com/arielr550/doczap/releases/latest/download/DocZap-macos-arm64.zip), unzip it, and move DocZap to Applications. Install the latest [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/) for DOCX conversion. |
-| Windows x64 | Download [DocZap for Windows](https://github.com/arielr550/doczap/releases/latest/download/DocZap-windows-x64.zip), extract the entire archive, and open `DocZap.exe` inside the `DocZap` folder. LibreOffice is included. |
+## Get Kerf
 
-DocZap is not notarized by Apple or signed by a Windows publisher, so the first
-launch shows a warning:
+[Mac · Apple silicon](https://github.com/arielr550/doczap/releases/latest/download/Kerf-macos-arm64.zip)
+— Unzip and move Kerf to Applications. Only Word conversion needs
+[LibreOffice](https://www.libreoffice.org/download/download-libreoffice/).
 
-- **macOS:** open DocZap once, then choose **Open Anyway** in **System Settings →
-  Privacy & Security**. [Apple explains this here](https://support.apple.com/en-us/102445).
-- **Windows:** if "Windows protected your PC" appears, choose **More info**, then
-  **Run anyway**.
+[Windows · x64](https://github.com/arielr550/doczap/releases/latest/download/Kerf-windows-x64.zip)
+— Extract the entire archive and open `Kerf.exe`. LibreOffice is included.
 
-## Update DocZap on macOS
+The Mac app isn’t notarized and the Windows app lacks a publisher signature.
+If you trust the download, use **System Settings → Privacy & Security → Open Anyway**
+on macOS or **More info → Run anyway** on Windows.
 
-On a Mac with Apple silicon, quit DocZap and run this command in Terminal.
+## Quick update on Mac
+
+Quit Kerf or DocZap, then run this in Terminal on an Apple silicon Mac.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/arielr550/doczap/main/install.sh | sh
 ```
 
-The [installer](install.sh) replaces DocZap in `/Applications` with the latest
-release. If you can't write to that folder, it installs the app in
-`~/Applications` instead.
+The [installer](install.sh) updates the app in `/Applications` or, if that
+folder isn’t writable, in `~/Applications`.
 
-## Use DocZap
+## Before sharing
 
-- **Convert to PDF** — Add one or more `.docx` files, choose where to save the
-  PDFs, and click **Convert to PDF**. Install the fonts used by the documents
-  if exact line breaks and pagination matter.
-- **Merge PDFs** — Add two or more PDFs, arrange them in page order, and
-  click **Merge PDFs** to choose a destination. PDFs that require an opening
-  password must be unlocked first. Some combinations of layered PDFs are
-  unsupported and show an error.
-- DocZap asks before replacing an existing PDF.
+Unlock password-protected PDFs first. Split and Photos always require new
+filenames. Merge and DOCX conversion ask before replacing files. PDFs can
+retain hidden layers, annotations, and metadata, including JPEG location data.
 
-## Privacy and support
-
-DocZap converts and merges files on your computer. It has no telemetry, account,
-or upload feature, and it configures LibreOffice to block remote links in
-documents, so linked web images are left out of the PDF. PDFs can retain
-document information, links, annotations, or hidden layers. Review outputs
-before sharing sensitive files.
-
-For help, open a [GitHub issue](https://github.com/arielr550/doczap/issues) with
-your DocZap version, operating system, and the steps to reproduce the problem.
-Use sample files you can share publicly. Before pasting logs or error messages,
-replace file names, folder paths, and document text you would not publish.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for source builds and tests. DocZap is available under the [MIT License](LICENSE). Notices for
-the bundled third-party software are in the app's `Licenses` folder (inside
-`DocZap.app/Contents/Resources` on macOS).
+[Build and test](CONTRIBUTING.md) · [Report an issue](https://github.com/arielr550/doczap/issues) · [MIT license](LICENSE)

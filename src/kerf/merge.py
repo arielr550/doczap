@@ -19,13 +19,13 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.errors import DependencyError, PyPdfError
 from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NullObject
 
-from doczap.process import check_cancelled
-from doczap.utils.file_ops import (
+from kerf.process import check_cancelled
+from kerf.utils.file_ops import (
     FileIdentity,
     validate_input_path,
     validate_output_path,
 )
-from doczap.utils.save_pdf import save_pdf
+from kerf.utils.save_pdf import save_pdf
 
 
 def read_pdf(path: Path) -> PdfReader:
@@ -37,7 +37,7 @@ def read_pdf(path: Path) -> PdfReader:
                 opened = reader.decrypt("")
             except DependencyError:
                 raise ValueError(
-                    f"{path.name} is encrypted in a way DocZap cannot open. Remove the protection first."
+                    f"{path.name} is encrypted in a way Kerf cannot open. Remove the protection first."
                 ) from None
             if not opened:
                 raise ValueError(f"{path.name} is password-protected. Remove the password first.")
@@ -84,7 +84,7 @@ def layer_settings(path: Path, reader: PdfReader) -> DictionaryObject | None:
     if settings is None:
         return None
     if not isinstance(settings, DictionaryObject):
-        raise ValueError(f"{path.name} has damaged layer settings, so DocZap cannot merge it.")
+        raise ValueError(f"{path.name} has damaged layer settings, so Kerf cannot merge it.")
     return settings
 
 
@@ -97,7 +97,7 @@ def combine_layers(layered: list[tuple[Path, DictionaryObject]], writer: PdfWrit
 
     def unsupported(path: Path, reason: str) -> ValueError:
         return ValueError(
-            f"{path.name} {reason}, which DocZap cannot combine with layers from another PDF. "
+            f"{path.name} {reason}, which Kerf cannot combine with layers from another PDF. "
             "Merge it with PDFs that have no layers, or flatten its layers first."
         )
 
@@ -219,7 +219,7 @@ def merge_pdfs(
 
         # Stage beside the destination, then publish the complete file in one step,
         # so a failure never leaves a half-written PDF or damages an existing one.
-        with tempfile.TemporaryDirectory(prefix=".doczap_", dir=output.parent) as temp_dir:
+        with tempfile.TemporaryDirectory(prefix=".kerf_", dir=output.parent) as temp_dir:
             staged = Path(temp_dir) / output.name
             check_cancelled(cancel)
             try:

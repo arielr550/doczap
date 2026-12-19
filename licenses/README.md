@@ -1,7 +1,7 @@
 # Third-party notices
 
 `scripts/build_app.py` copies these into each packaged app's `Licenses` folder,
-together with DocZap's own license and those of pypdf, cryptography, cffi,
+together with Kerf's own license and those of pypdf, Pillow, cryptography, cffi,
 pycparser, and PyInstaller, which it takes from the installed packages.
 
 - `python/`: CPython and the libraries built into uv-managed Python (OpenSSL,

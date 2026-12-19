@@ -43,15 +43,12 @@ jobs:
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     env:
-      # macOS uses uv-managed Python (Homebrew Python takes 35s to resolve
-      # 127.0.0.1 and omits Tk). Windows uses the official PSF Python so its
-      # binaries carry trusted Authenticode signatures.
-      UV_PYTHON_PREFERENCE: ${{ matrix.os == 'windows-latest' && 'only-system' || 'only-managed' }}
-      UV_PYTHON_DOWNLOADS: ${{ matrix.os == 'windows-latest' && 'never' || 'automatic' }}
+      # Homebrew Python omits Tk.
+      UV_PYTHON_PREFERENCE: only-managed
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
         ref: ["${{ github.ref }}"]
         # The oldest supported Python and the newest one. The apps are built
         # with the newest, pinned to the build licenses/python describes.
@@ -59,26 +56,19 @@ jobs:
         exclude:
           # Only Linux checks the minimum Python version.
           - {os: macos-latest, python: "3.10"}
-          - {os: windows-latest, python: "3.10"}
           # Keep one current-Python Linux run after merging.
           - {ref: refs/heads/main, os: macos-latest}
-          - {ref: refs/heads/main, os: windows-latest}
           - {ref: refs/heads/main, python: "3.10"}
     steps:
       - uses: actions/checkout@v7
 
       - uses: astral-sh/setup-uv@v10.3.0
         with:
-          python-version: ${{ runner.os != 'Windows' && matrix.python || '' }}
+          python-version: ${{ matrix.python }}
           enable-cache: false
 
-      - uses: ./.github/actions/windows-python
-        if: runner.os == 'Windows'
-        with:
-          version: ${{ matrix.python }}
-
       - name: Install LibreOffice (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.python != '3.10'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libreoffice-writer
@@ -87,19 +77,11 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install --cask libreoffice
 
-      - uses: ./.github/actions/get-libreoffice
-        if: runner.os == 'Windows'
-
-      - name: Install LibreOffice (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cmd //c "msiexec /i libreoffice.msi /qn /norestart"
-
       # The integration tests skip themselves when soffice is missing, so a
       # broken install would otherwise pass silently.
       - name: Check that LibreOffice is found
-        run: uv run python -c "import sys; from doczap.converters.libreoffice import find_soffice; sys.exit(find_soffice() is None)"
+        if: matrix.python != '3.10'
+        run: uv run python -c "import sys; from kerf.converters.libreoffice import find_soffice; sys.exit(find_soffice() is None)"
 
       - name: Run tests
         # faulthandler prints a traceback if Tk crashes the interpreter.
@@ -109,35 +91,28 @@ jobs:
         if: runner.os == 'macOS'
         run: uv run --group build python scripts/build_app.py
 
-      # Checks the archive users download, not the folder it was built in.
-      - name: Check the signature, notices, conversion and merge of the macOS archive
-        if: runner.os == 'macOS'
-        run: |
-          package="$RUNNER_TEMP/doczap package check"
-          ditto -x -k dist/DocZap-macos-arm64.zip "$package"
-          codesign --verify --deep --strict --verbose=2 "$package/DocZap.app"
-          uv run python scripts/check_app.py "$package/DocZap.app/Contents/MacOS/DocZap"
-
       # A missing module or data file makes the frozen app exit at once, so an
       # app still running after a few seconds has at least opened its window.
       - name: Check that the macOS app starts
         if: runner.os == 'macOS'
         run: |
-          dist/DocZap.app/Contents/MacOS/DocZap &
+          dist/Kerf.app/Contents/MacOS/Kerf &
           pid=$!
           sleep 10
           if ! kill -0 "$pid" 2>/dev/null; then
-            echo "DocZap exited during startup"
+            echo "Kerf exited during startup"
             exit 1
           fi
           kill "$pid"
 
-      - name: Check the macOS installer
+      # The update test checks the signed app from the release archive and
+      # exercises every workflow after installation, including paths with spaces.
+      - name: Check the macOS installer and packaged PDF workflows
         if: runner.os == 'macOS'
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/DocZap-v0.1.0.zip" \
             https://github.com/arielr550/doczap/releases/download/v0.1.0/DocZap-macos-arm64.zip
-          DOCZAP_TEST_ZIP="$PWD/dist/DocZap-macos-arm64.zip" \
+          DOCZAP_TEST_ZIP="$PWD/dist/Kerf-macos-arm64.zip" \
             DOCZAP_PREVIOUS_ZIP="$RUNNER_TEMP/DocZap-v0.1.0.zip" \
             uv run python -m unittest discover -s tests -p test_installer_native.py -v
 
@@ -145,7 +120,7 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v7
         with:
-          path: dist/DocZap-macos-arm64.zip
+          path: dist/Kerf-macos-arm64.zip
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -180,11 +155,12 @@ jobs:
         run: |
           uv run --group build python scripts/build_app.py --libreoffice-msi libreoffice.msi
 
-      - name: Convert with the bundled LibreOffice
+      - name: Run Windows tests with the bundled LibreOffice
         shell: bash
         run: |
-          export PATH="$PWD/dist/DocZap/LibreOffice/program:$PATH"
-          uv run python -m unittest discover -s tests -p test_integration.py -v
+          export PATH="$PWD/dist/Kerf/LibreOffice/program:$PATH"
+          uv run python -c "from kerf.converters.libreoffice import find_soffice; assert find_soffice()"
+          uv run python -X faulthandler -m unittest discover -s tests -v
 
       # LibreOffice's installer normally puts most of these fonts into
       # C:\Windows\Fonts, and OpenSymbol draws bullets. The bundle has to provide
@@ -192,13 +168,13 @@ jobs:
       - name: Check that the bundled fonts are used
         shell: bash
         run: |
-          export PATH="$PWD/dist/DocZap/LibreOffice/program:$PATH"
+          export PATH="$PWD/dist/Kerf/LibreOffice/program:$PATH"
           uv run python - <<'EOF'
           import sys, tempfile, zipfile
           from pathlib import Path
           sys.path.insert(0, "tests")
           import test_integration as ti
-          from doczap.conversion import convert_document
+          from kerf.conversion import convert_document
 
           # OpenSymbol has hardly any letters, so it gets bullet characters.
           samples = {"Carlito": "Carlito", "Caladea": "Caladea", "Liberation Serif": "Liberation", "OpenSymbol": "\u25cf\u2022\u25a0"}
@@ -207,7 +183,7 @@ jobs:
               for font, text in samples.items()
           )
           document = ti.DOCUMENT.replace(
-              "<w:p><w:r><w:t>Hello from DocZap</w:t></w:r></w:p>", body
+              "<w:p><w:r><w:t>Hello from Kerf</w:t></w:r></w:p>", body
           )
           with tempfile.TemporaryDirectory() as temp_dir:
               source = Path(temp_dir) / "fonts.docx"
@@ -224,22 +200,22 @@ jobs:
       - name: Check that the Windows app starts
         shell: pwsh
         run: |
-          $app = Start-Process -FilePath dist\DocZap\DocZap.exe -PassThru
+          $app = Start-Process -FilePath dist\Kerf\Kerf.exe -PassThru
           Start-Sleep -Seconds 15
-          if ($app.HasExited) { throw "DocZap exited during startup with code $($app.ExitCode)" }
+          if ($app.HasExited) { throw "Kerf exited during startup with code $($app.ExitCode)" }
           Stop-Process -Id $app.Id
 
-      - name: Check the signatures, notices, conversion and merge of the Windows archive
+      - name: Check the signatures, notices and PDF workflows of the Windows archive
         shell: pwsh
         run: |
-          $package = Join-Path $env:RUNNER_TEMP "doczap package check"
-          Expand-Archive -LiteralPath dist/DocZap-windows-x64.zip -DestinationPath $package
-          uv run python scripts/check_app.py "$package/DocZap/DocZap.exe"
+          $package = Join-Path $env:RUNNER_TEMP "kerf package check"
+          Expand-Archive -LiteralPath dist/Kerf-windows-x64.zip -DestinationPath $package
+          uv run python scripts/check_app.py "$package/Kerf/Kerf.exe"
 
       - name: Upload the Windows app
         uses: actions/upload-artifact@v7
         with:
-          path: dist/DocZap-windows-x64.zip
+          path: dist/Kerf-windows-x64.zip
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -256,7 +232,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          pattern: DocZap-*.zip
+          pattern: Kerf-*.zip
           path: dist
           merge-multiple: true
           # The artifacts are the release zips themselves; keep them zipped.
@@ -267,15 +243,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "$GITHUB_REF_NAME"
-          dist/DocZap-macos-arm64.zip dist/DocZap-windows-x64.zip
-          --title "DocZap $GITHUB_REF_NAME"
+          dist/Kerf-macos-arm64.zip dist/Kerf-windows-x64.zip
+          --title "Kerf $GITHUB_REF_NAME"
           --generate-notes
 
       - name: Verify both published archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist && sha256sum DocZap-macos-arm64.zip DocZap-windows-x64.zip) > "$RUNNER_TEMP/checksums"
-          gh release download "$GITHUB_REF_NAME" --pattern 'DocZap-*.zip' --dir "$RUNNER_TEMP/published"
+          (cd dist && sha256sum Kerf-macos-arm64.zip Kerf-windows-x64.zip) > "$RUNNER_TEMP/checksums"
+          gh release download "$GITHUB_REF_NAME" --pattern 'Kerf-*.zip' --dir "$RUNNER_TEMP/published"
           cd "$RUNNER_TEMP/published"
           sha256sum --check "$RUNNER_TEMP/checksums"

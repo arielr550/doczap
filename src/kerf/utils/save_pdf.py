@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from doczap.utils.file_ops import FileIdentity, file_identity, validate_output_path
+from kerf.utils.file_ops import FileIdentity, file_identity, validate_output_path
 
 
 def rename_without_replace(source: Path, destination: Path) -> None:

@@ -1,12 +1,13 @@
 [project]
-name = "doczap"
-version = "0.3.0"
-description = "Convert DOCX files to PDF and merge PDFs locally."
+name = "kerf"
+version = "0.4.0"
+description = "Merge and split PDFs, combine photos and convert DOCX locally."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
+    "pillow>=11",
     "pypdf[crypto]>=7.1.1,<8",
 ]
 
@@ -16,4 +17,4 @@ build-backend = "uv_build"
 
 [dependency-groups]
 # Only needed to build the desktop app: uv run --group build ...
-build = ["pyinstaller>=6.16", "pillow>=11"]
+build = ["pyinstaller>=6.16"]
