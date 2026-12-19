@@ -110,10 +110,10 @@ jobs:
       - name: Check the macOS installer and packaged PDF workflows
         if: runner.os == 'macOS'
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/DocZap-v0.1.0.zip" \
-            https://github.com/arielr550/doczap/releases/download/v0.1.0/DocZap-macos-arm64.zip
-          DOCZAP_TEST_ZIP="$PWD/dist/Kerf-macos-arm64.zip" \
-            DOCZAP_PREVIOUS_ZIP="$RUNNER_TEMP/DocZap-v0.1.0.zip" \
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/previous.zip" \
+            https://github.com/arielr550/kerf/releases/download/v0.1.0/DocZap-macos-arm64.zip
+          KERF_TEST_ZIP="$PWD/dist/Kerf-macos-arm64.zip" \
+            KERF_PREVIOUS_ZIP="$RUNNER_TEMP/previous.zip" \
             uv run python -m unittest discover -s tests -p test_installer_native.py -v
 
       - name: Upload the macOS app

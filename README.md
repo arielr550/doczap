@@ -13,11 +13,11 @@ there’s no wait for rendering and text stays selectable.
 
 ## Get Kerf
 
-[Mac · Apple silicon](https://github.com/arielr550/doczap/releases/latest/download/Kerf-macos-arm64.zip)
+[Mac · Apple silicon](https://github.com/arielr550/kerf/releases/latest/download/Kerf-macos-arm64.zip)
 — Unzip and move Kerf to Applications. Only Word conversion needs
 [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/).
 
-[Windows · x64](https://github.com/arielr550/doczap/releases/latest/download/Kerf-windows-x64.zip)
+[Windows · x64](https://github.com/arielr550/kerf/releases/latest/download/Kerf-windows-x64.zip)
 — Extract the entire archive and open `Kerf.exe`. LibreOffice is included.
 
 The Mac app isn’t notarized and the Windows app lacks a publisher signature.
@@ -26,10 +26,10 @@ on macOS or **More info → Run anyway** on Windows.
 
 ## Quick update on Mac
 
-Quit Kerf or DocZap, then run this in Terminal on an Apple silicon Mac.
+Quit Kerf (or DocZap if you’re upgrading), then run this in Terminal on an Apple silicon Mac.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/arielr550/doczap/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/arielr550/kerf/main/install.sh | sh
 ```
 
 The [installer](install.sh) updates the app in `/Applications` or, if that
@@ -41,4 +41,4 @@ Unlock password-protected PDFs first. Split and Photos always require new
 filenames. Merge and DOCX conversion ask before replacing files. PDFs can
 retain hidden layers, annotations, and metadata, including JPEG location data.
 
-[Build and test](CONTRIBUTING.md) · [Report an issue](https://github.com/arielr550/doczap/issues) · [MIT license](LICENSE)
+[Build and test](CONTRIBUTING.md) · [Report an issue](https://github.com/arielr550/kerf/issues) · [MIT license](LICENSE)
