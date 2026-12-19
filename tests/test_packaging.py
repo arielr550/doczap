@@ -27,7 +27,7 @@ MICROSOFT_SUBJECT = (
 
 def valid_windows_records() -> list[dict[str, str]]:
     return [
-        {"path": "DocZap.exe", "status": "NotSigned", "signature_type": "None", "subject": ""},
+        {"path": "Kerf.exe", "status": "NotSigned", "signature_type": "None", "subject": ""},
         {
             "path": "_internal/cryptography/hazmat/bindings/_rust.pyd",
             "status": "NotSigned",
@@ -36,6 +36,12 @@ def valid_windows_records() -> list[dict[str, str]]:
         },
         {
             "path": "_internal/_cffi_backend.cp314-win_amd64.pyd",
+            "status": "NotSigned",
+            "signature_type": "None",
+            "subject": "",
+        },
+        {
+            "path": "_internal/PIL/_imaging.cp314-win_amd64.pyd",
             "status": "NotSigned",
             "signature_type": "None",
             "subject": "",
@@ -88,15 +94,17 @@ def valid_windows_records() -> list[dict[str, str]]:
 class NoticeNamesTests(unittest.TestCase):
     def test_macos_notices_use_python_build_standalone_set(self) -> None:
         names = build_app.notice_names("darwin")
-        self.assertIn("DocZap.txt", names)
+        self.assertIn("Kerf.txt", names)
         self.assertIn("Tk.txt", names)
+        self.assertIn("Pillow.txt", names)
         self.assertIn("Python/LICENSE.cpython.txt", names)
         self.assertNotIn("Python/LICENSE.txt", names)
 
     def test_windows_notices_use_psf_license_and_supplementary_c_libs(self) -> None:
         names = build_app.notice_names("win32")
-        self.assertIn("DocZap.txt", names)
+        self.assertIn("Kerf.txt", names)
         self.assertIn("Tk.txt", names)
+        self.assertIn("Pillow.txt", names)
         self.assertIn("Python/LICENSE.txt", names)
         for extra in build_app.WINDOWS_EXTRA_PYTHON_NOTICES:
             self.assertIn(f"Python/{extra}", names)
@@ -109,18 +117,18 @@ class NoticeNamesTests(unittest.TestCase):
 class WindowsSignatureValidationTests(unittest.TestCase):
     def test_valid_psf_and_microsoft_bundle_passes(self) -> None:
         counts = check_app.validate_windows_signatures(valid_windows_records())
-        self.assertEqual(counts, (6, 1, 3))
+        self.assertEqual(counts, (6, 1, 4))
 
-    def test_signed_doczap_executable_is_also_accepted(self) -> None:
+    def test_signed_kerf_executable_is_also_accepted(self) -> None:
         records = valid_windows_records()
         records[0] = {
-            "path": "DocZap.exe",
+            "path": "Kerf.exe",
             "status": "Valid",
             "signature_type": "Authenticode",
             "subject": "CN=SignPath Foundation, O=SignPath Foundation",
         }
         counts = check_app.validate_windows_signatures(records)
-        self.assertEqual(counts, (6, 1, 2))
+        self.assertEqual(counts, (6, 1, 3))
 
     def test_unsigned_python_module_is_rejected(self) -> None:
         records = valid_windows_records()

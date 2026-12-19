@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install or update DocZap on macOS:
+# Install or update Kerf on macOS:
 #
 #   curl -fsSL https://raw.githubusercontent.com/arielr550/doczap/main/install.sh | sh
 #
@@ -9,15 +9,15 @@
 set -eu
 
 REPO=arielr550/doczap
-ZIP_URL=${DOCZAP_ZIP_URL:-https://github.com/$REPO/releases/latest/download/DocZap-macos-arm64.zip}
+ZIP_URL=${DOCZAP_ZIP_URL:-https://github.com/$REPO/releases/latest/download/Kerf-macos-arm64.zip}
 
 if [ "$(uname -s)" != Darwin ]; then
-    echo "This installer is for macOS. For Windows, download DocZap-windows-x64.zip from"
+    echo "This installer is for macOS. For Windows, download Kerf-windows-x64.zip from"
     echo "https://github.com/$REPO/releases/latest"
     exit 1
 fi
 if [ "$(uname -m)" != arm64 ]; then
-    echo "DocZap is built for Macs with Apple silicon only, for now."
+    echo "Kerf is built for Macs with Apple silicon only, for now."
     exit 1
 fi
 
@@ -29,7 +29,13 @@ else
     APPS_DIR=$HOME/Applications
 fi
 mkdir -p "$APPS_DIR"
-APP=$APPS_DIR/DocZap.app
+APP=$APPS_DIR/Kerf.app
+PREVIOUS=$APP
+# Keep the original bundle identifier across the rename.
+is_kerf() {
+    [ "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist")" = io.github.arielr550.doczap ]
+}
+
 if [ -L "$APP" ] || { [ -e "$APP" ] && [ ! -d "$APP" ]; }; then
     echo "Cannot install: $APP is a symlink or is not an app directory." >&2
     exit 1
@@ -48,8 +54,8 @@ cleanup() {
     trap - EXIT HUP INT TERM
     if [ -n "$STAGE_DIR" ]; then
         if [ -d "$STAGE_DIR/previous.app" ] && [ "$INSTALLED" -eq 0 ]; then
-            if [ ! -e "$APP" ] && [ ! -L "$APP" ] && mv "$STAGE_DIR/previous.app" "$APP"; then
-                echo "Restored the previous DocZap installation." >&2
+            if [ ! -e "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ] && mv "$STAGE_DIR/previous.app" "$PREVIOUS"; then
+                echo "Restored $PREVIOUS." >&2
             else
                 # A failed restore must not turn into deletion of the backup.
                 echo "The previous app is saved at $STAGE_DIR/previous.app. Restore it manually." >&2
@@ -71,20 +77,24 @@ trap 'exit 143' TERM
 
 # Stage on the destination filesystem so the final moves are renames, not copies.
 STAGE_DIR=$(mktemp -d "$APPS_DIR/.doczap-install.XXXXXX")
-echo "Downloading DocZap…"
-curl -fsSL -o "$STAGE_DIR/DocZap.zip" "$ZIP_URL"
-ditto -x -k "$STAGE_DIR/DocZap.zip" "$STAGE_DIR"
-NEW_APP=$STAGE_DIR/DocZap.app
+echo "Downloading Kerf…"
+curl -fsSL -o "$STAGE_DIR/Kerf.zip" "$ZIP_URL"
+ditto -x -k "$STAGE_DIR/Kerf.zip" "$STAGE_DIR"
+NEW_APP=$STAGE_DIR/Kerf.app
 if [ -L "$NEW_APP" ] || [ ! -d "$NEW_APP" ] ||
     [ ! -f "$NEW_APP/Contents/Info.plist" ] ||
-    [ ! -f "$NEW_APP/Contents/MacOS/DocZap" ] ||
-    [ ! -x "$NEW_APP/Contents/MacOS/DocZap" ]; then
-    echo "The download does not contain a complete DocZap.app bundle." >&2
+    [ ! -f "$NEW_APP/Contents/MacOS/Kerf" ] ||
+    [ ! -x "$NEW_APP/Contents/MacOS/Kerf" ]; then
+    echo "The download does not contain a complete Kerf.app bundle." >&2
     exit 1
 fi
 plutil -lint "$NEW_APP/Contents/Info.plist"
-if [ "$(plutil -extract CFBundleExecutable raw -o - "$NEW_APP/Contents/Info.plist")" != DocZap ]; then
+if [ "$(plutil -extract CFBundleExecutable raw -o - "$NEW_APP/Contents/Info.plist")" != Kerf ]; then
     echo "The downloaded app has an unexpected executable." >&2
+    exit 1
+fi
+if ! is_kerf "$NEW_APP"; then
+    echo "The downloaded app has an unexpected bundle identifier." >&2
     exit 1
 fi
 codesign --verify --deep --strict "$NEW_APP"
@@ -94,9 +104,18 @@ if [ -L "$APP" ] || { [ -e "$APP" ] && [ ! -d "$APP" ]; }; then
     echo "Cannot replace: $APP is a symlink or is not an app directory." >&2
     exit 1
 fi
-if [ -d "$APP" ]; then
-    echo "Replacing the DocZap already in $APPS_DIR"
-    mv "$APP" "$STAGE_DIR/previous.app"
+# Migrate a genuine DocZap installation only when Kerf is absent.
+LEGACY=$APPS_DIR/DocZap.app
+if [ ! -d "$APP" ] && [ ! -L "$LEGACY" ] && [ -d "$LEGACY" ] && is_kerf "$LEGACY"; then
+    PREVIOUS=$LEGACY
+fi
+if [ -d "$PREVIOUS" ]; then
+    if ! is_kerf "$PREVIOUS"; then
+        echo "Cannot replace $PREVIOUS because it belongs to another app." >&2
+        exit 1
+    fi
+    echo "Replacing $PREVIOUS"
+    mv "$PREVIOUS" "$STAGE_DIR/previous.app"
 fi
 mv "$NEW_APP" "$APP"
 INSTALLED=1
@@ -104,7 +123,7 @@ echo "Installed $APP"
 
 if [ ! -d /Applications/LibreOffice.app ] && [ ! -d "$HOME/Applications/LibreOffice.app" ]; then
     echo
-    echo "DocZap needs LibreOffice to convert documents. Install it with"
+    echo "Only DOCX conversion needs LibreOffice. Install it with"
     echo "  brew install --cask libreoffice"
     echo "or from https://www.libreoffice.org/download/"
 fi

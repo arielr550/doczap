@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -202,27 +202,27 @@ wheels = [
 ]
 
 [[package]]
-name = "doczap"
-version = "0.3.0"
+name = "kerf"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
+    { name = "pillow" },
     { name = "pypdf", extra = ["crypto"] },
 ]
 
 [package.dev-dependencies]
 build = [
-    { name = "pillow" },
     { name = "pyinstaller" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pypdf", extras = ["crypto"], specifier = ">=7.1.1,<8" }]
+requires-dist = [
+    { name = "pillow", specifier = ">=11" },
+    { name = "pypdf", extras = ["crypto"], specifier = ">=7.1.1,<8" },
+]
 
 [package.metadata.requires-dev]
-build = [
-    { name = "pillow", specifier = ">=11" },
-    { name = "pyinstaller", specifier = ">=6.16" },
-]
+build = [{ name = "pyinstaller", specifier = ">=6.16" }]
 
 [[package]]
 name = "macholib"

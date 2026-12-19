@@ -19,9 +19,9 @@ from pypdf.generic import (
     TextStringObject,
 )
 
-from doczap.merge import merge_pdfs, pdf_page_count
-from doczap.process import ConversionCancelled
-from doczap.utils.file_ops import file_identity
+from kerf.merge import merge_pdfs, pdf_page_count
+from kerf.process import ConversionCancelled
+from kerf.utils.file_ops import file_identity
 
 
 def write_pdf(
@@ -160,7 +160,7 @@ class MergeTests(unittest.TestCase):
         ):
             merge_pdfs([self.first, broken], self.output, overwrite=True)
         self.assertEqual(self.output.read_bytes(), b"old")
-        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".doczap_")])
+        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".kerf_")])
 
     def test_password_protected_pdfs_are_reported(self) -> None:
         for algorithm in ("RC4-128", "AES-256"):
@@ -207,14 +207,14 @@ class MergeTests(unittest.TestCase):
         def cancel_during_append(self_writer, reader):
             cancel.set()
 
-        with patch("doczap.merge.PdfWriter.append", cancel_during_append):
+        with patch("kerf.merge.PdfWriter.append", cancel_during_append):
             with self.assertRaises(ConversionCancelled):
                 merge_pdfs([self.first, self.second], self.output, overwrite=True, cancel=cancel)
         self.assertEqual(self.output.read_bytes(), b"old")
-        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".doczap_")])
+        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".kerf_")])
 
     def test_pypdf_error_during_append_names_the_source_file(self) -> None:
-        with patch("doczap.merge.PdfWriter.append", side_effect=PdfReadError("corrupt stream")):
+        with patch("kerf.merge.PdfWriter.append", side_effect=PdfReadError("corrupt stream")):
             with self.assertRaisesRegex(ValueError, "first.pdf is not a readable PDF"):
                 merge_pdfs([self.first, self.second], self.output)
 
@@ -301,7 +301,7 @@ class LayerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complex.pdf has alternative layer configurations"):
             merge_pdfs([hidden, complex_layers], self.output, overwrite=True)
         self.assertEqual(self.output.read_bytes(), b"old")
-        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".doczap_")])
+        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".kerf_")])
 
     def test_layer_null_entries_empty_configs_and_indirect_values_merge(self) -> None:
         sources = []

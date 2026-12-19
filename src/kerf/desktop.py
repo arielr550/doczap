@@ -1,4 +1,4 @@
-"""DocZap's desktop window: convert Word documents to PDF, or merge PDFs into one."""
+"""Local PDF tools and Word conversion."""
 
 from __future__ import annotations
 
@@ -11,12 +11,14 @@ from collections.abc import Iterable
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
-from doczap import system
-from doczap.batch import Job, Result, format_summary, output_key, plan_jobs, plural, run_jobs
-from doczap.converters.libreoffice import find_soffice
-from doczap.merge import merge_pdfs, pdf_page_count
-from doczap.process import ConversionCancelled
-from doczap.utils.file_ops import SUPPORTED_INPUTS, FileIdentity, file_identity, validate_output_path
+from kerf import system
+from kerf.batch import Job, Result, format_summary, output_key, plan_jobs, plural, run_jobs
+from kerf.converters.libreoffice import find_soffice
+from kerf.merge import merge_pdfs, pdf_page_count
+from kerf.photos import IMAGE_EXTENSIONS, photos_to_pdf
+from kerf.split import split_pdf
+from kerf.process import ConversionCancelled
+from kerf.utils.file_ops import SUPPORTED_INPUTS, FileIdentity, file_identity, validate_output_path
 
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.png"
 LIBREOFFICE_DOWNLOAD_URL = "https://www.libreoffice.org/download/download-libreoffice/"
@@ -37,6 +39,92 @@ def display_folder(folder: Path) -> str:
     return str(folder)
 
 
+def enable(widget: ttk.Widget, enabled: bool) -> None:
+    widget.state(["!disabled"] if enabled else ["disabled"])
+
+
+class OrderedList:
+    """Shared file order and save controls for merging PDFs and collecting photos."""
+
+    def __init__(self, page, heading_font, *, photos, choose, remove, move, run, status, update):
+        self.output: Path | None = None
+        kind = "Photos" if photos else "PDFs"
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(1, weight=1)
+        ttk.Label(page, text=f"{kind}, in order", font=heading_font).grid(row=0, column=0, sticky="w")
+        list_frame = ttk.Frame(page)
+        list_frame.grid(row=1, column=0, sticky="nsew", pady=(6, 8))
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(
+            list_frame, columns=("name", "pages", "folder"), show="headings", height=6, selectmode="extended"
+        )
+        self.tree.heading("name", text="Name", anchor="w")
+        self.tree.heading("pages", text="Page" if photos else "Pages", anchor="e")
+        self.tree.heading("folder", text="Folder", anchor="w")
+        self.tree.column("name", width=190, anchor="w")
+        self.tree.column("pages", width=60, anchor="e", stretch=False)
+        self.tree.column("folder", width=230, anchor="w")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.bind("<<TreeviewSelect>>", lambda event: update())
+        self.tree.bind("<Delete>", lambda event: remove())
+        self.tree.bind("<BackSpace>", lambda event: remove())
+
+        buttons = ttk.Frame(page)
+        buttons.grid(row=2, column=0, sticky="w")
+        self.add_button = ttk.Button(buttons, text=f"Add {kind}…", command=choose)
+        self.add_button.grid(row=0, column=0)
+        self.remove_button = ttk.Button(buttons, text="Remove", command=remove)
+        self.remove_button.grid(row=0, column=1, padx=(8, 0))
+        self.move_up_button = ttk.Button(buttons, text="Move Up", command=lambda: move(-1))
+        self.move_up_button.grid(row=0, column=2, padx=(8, 0))
+        self.move_down_button = ttk.Button(
+            buttons, text="Move Down", command=lambda: move(1)
+        )
+        self.move_down_button.grid(row=0, column=3, padx=(8, 0))
+
+        ttk.Separator(page).grid(row=3, column=0, sticky="ew", pady=16)
+        footer = ttk.Frame(page)
+        footer.grid(row=4, column=0, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+        ttk.Label(footer, textvariable=status, wraplength=260).grid(row=0, column=0, sticky="w")
+        self.reveal_button = ttk.Button(
+            footer, text=f"Show in {system.file_manager_name()}", command=self.reveal
+        )
+        self.reveal_button.grid(row=0, column=1, padx=(8, 0))
+        self.reveal_button.grid_remove()
+        self.run_button = ttk.Button(footer, text="Create PDF" if photos else "Merge PDFs", command=run)
+        self.run_button.grid(row=0, column=2, padx=(8, 0))
+
+    def reveal(self) -> None:
+        if self.output is not None:
+            system.reveal(self.output)
+
+    def update(self, paths: list[Path], idle: bool, minimum: int) -> None:
+        selected = self.tree.selection()
+        enable(self.add_button, idle)
+        enable(self.remove_button, idle and bool(selected))
+        enable(self.move_up_button, idle and bool(selected) and str(paths[0]) not in selected)
+        enable(self.move_down_button, idle and bool(selected) and str(paths[-1]) not in selected)
+        ready = idle and len(paths) >= minimum
+        enable(self.run_button, ready)
+        self.run_button.configure(default="active" if ready else "normal")
+
+    def move(self, paths: list[Path], step: int, refresh) -> None:
+        selected = self.tree.selection()
+        positions = [i for i, path in enumerate(paths) if str(path) in selected]
+        if not positions or positions[0] + step < 0 or positions[-1] + step >= len(paths):
+            return
+        for i in positions if step < 0 else reversed(positions):
+            paths[i], paths[i + step] = paths[i + step], paths[i]
+        refresh()
+        self.tree.selection_set(selected)
+        self.tree.see(selected[0])
+
+
 class App:
     def __init__(self, root: tk.Tk, files: Iterable[str] = ()) -> None:
         self.root = root
@@ -48,7 +136,12 @@ class App:
         self.pdfs: list[Path] = []
         self.pdf_pages: dict[Path, int] = {}
         self.merge_status = tk.StringVar(value=MERGE_HINT)
-        self.merged_output: Path | None = None
+        self.photos: list[Path] = []
+        self.split_source: Path | None = None
+        self.split_name = tk.StringVar(value="Choose a PDF to see its page count.")
+        self.ranges = tk.StringVar()
+        self.split_status = tk.StringVar(value="Save the new PDFs in a folder of your choice.")
+        self.photo_status = tk.StringVar(value="Each photo becomes one page, in list order.")
         self.events: queue.Queue[tuple] = queue.Queue()
         self.busy = False
         self.active_task: str | None = None
@@ -65,14 +158,14 @@ class App:
 
     def build(self) -> None:
         root = self.root
-        root.title("DocZap")
+        root.title("Kerf")
         root.minsize(560, 520)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
         base = font.nametofont("TkDefaultFont").actual()
-        title_font = font.Font(root, family=base["family"], size=abs(base["size"]) + 9, weight="bold")
+        self.title_font = font.Font(root, family=base["family"], size=abs(base["size"]) + 9, weight="bold")
         self.heading_font = font.Font(root, family=base["family"], size=abs(base["size"]), weight="bold")
 
         window = ttk.Frame(root, padding=20)
@@ -84,9 +177,9 @@ class App:
         header.grid(row=0, column=0, sticky="w", pady=(0, 16))
         self.logo = tk.PhotoImage(file=str(LOGO_PATH))
         ttk.Label(header, image=self.logo).grid(row=0, column=0, rowspan=2, padx=(0, 12))
-        ttk.Label(header, text="DocZap", font=title_font).grid(row=0, column=1, sticky="sw")
+        ttk.Label(header, text="Kerf", font=self.title_font).grid(row=0, column=1, sticky="sw")
         ttk.Label(
-            header, text="Convert Word documents and merge PDFs on this computer."
+            header, text="Work with PDFs offline. Your files stay on this computer."
         ).grid(row=1, column=1, sticky="nw")
         if sys.platform != "darwin":
             # macOS takes the Dock icon from the app bundle; elsewhere Tk shows its own.
@@ -94,12 +187,17 @@ class App:
 
         self.notebook = ttk.Notebook(window)
         self.notebook.grid(row=1, column=0, sticky="nsew")
-        convert_page = ttk.Frame(self.notebook, padding=16)
-        merge_page = ttk.Frame(self.notebook, padding=16)
-        self.notebook.add(convert_page, text="Convert to PDF")
-        self.notebook.add(merge_page, text="Merge PDFs")
-        self.build_convert(convert_page)
-        self.build_merge(merge_page)
+        self.tools = {}
+        for title, build, choose, run in (
+            ("Merge PDFs", self.build_merge, self.choose_pdfs, self.merge),
+            ("Split PDF", self.build_split, self.choose_split, self.split),
+            ("Photos to PDF", self.build_photos, self.choose_photos, self.create_pdf),
+            ("DOCX to PDF", self.build_convert, self.choose_files, self.convert),
+        ):
+            page = ttk.Frame(self.notebook, padding=16)
+            self.notebook.add(page, text=title)
+            self.tools[str(page)] = (choose, run)
+            build(page)
 
         modifier = "Command" if sys.platform == "darwin" else "Control"
         root.bind(f"<{modifier}-o>", lambda event: self.add_on_current_tab())
@@ -113,32 +211,42 @@ class App:
         self.refresh_merge_list()
 
     def merge_tab_selected(self) -> bool:
-        return self.notebook.index("current") == 1
+        return self.notebook.index("current") == 0
 
     def add_on_current_tab(self) -> None:
-        if self.merge_tab_selected():
-            self.choose_pdfs()
-        else:
-            self.choose_files()
+        choose, _ = self.tools[self.notebook.select()]
+        choose()
 
     def run_current_tab(self) -> None:
-        if self.merge_tab_selected():
-            self.merge()
-        else:
-            self.convert()
+        _, run = self.tools[self.notebook.select()]
+        run()
 
     def open_files(self, files: Iterable[str]) -> None:
-        """Files from the command line or the Dock: PDFs go to the merge tab."""
-        files = list(files)
-        pdfs = [name for name in files if Path(name).suffix.lower() == ".pdf"]
-        documents = [name for name in files if name not in pdfs]
-        before = len(self.sources)
-        self.add_files(documents)
-        added_documents = len(self.sources) - before
+        """Route files opened from the command line or Dock by file type."""
+        if self.busy:
+            return
+        pdfs, photos, documents = [], [], []
+        for name in files:
+            suffix = Path(name).suffix.lower()
+            if suffix == ".pdf":
+                pdfs.append(name)
+            elif suffix in IMAGE_EXTENSIONS:
+                photos.append(name)
+            else:
+                documents.append(name)
+        if documents:
+            self.add_files(documents)
+            if self.sources:
+                self.notebook.select(3)
+        if photos:
+            self.add_photos(photos)
+            self.notebook.select(2)
         if pdfs:
-            self.add_pdfs(pdfs)
-            if added_documents == 0:
-                self.notebook.select(1)
+            if len(pdfs) == 1 and self.notebook.index("current") == 1:
+                self.set_split_source(Path(pdfs[0]))
+            else:
+                self.add_pdfs(pdfs)
+                self.notebook.select(0)
 
     def build_convert(self, page: ttk.Frame) -> None:
         heading_font = self.heading_font
@@ -149,7 +257,7 @@ class App:
         self.libreoffice_notice.columnconfigure(0, weight=1)
         ttk.Label(
             self.libreoffice_notice,
-            text="LibreOffice is not installed. DocZap uses it to lay out your documents.",
+            text="LibreOffice is not installed. Kerf uses it to lay out your documents.",
             wraplength=380,
         ).grid(row=0, column=0, sticky="w")
         ttk.Button(
@@ -233,55 +341,161 @@ class App:
         self.convert_button.grid(row=1, column=2, padx=(8, 0))
 
     def build_merge(self, page: ttk.Frame) -> None:
+        self.merge_list = OrderedList(
+            page, self.heading_font, photos=False, choose=self.choose_pdfs,
+            remove=self.remove_selected_pdfs, move=self.move_selected_pdfs,
+            run=self.merge, status=self.merge_status, update=self.update_controls,
+        )
+
+    def build_photos(self, page: ttk.Frame) -> None:
+        self.photo_list = OrderedList(
+            page, self.heading_font, photos=True, choose=self.choose_photos,
+            remove=self.remove_photos, move=self.move_photos,
+            run=self.create_pdf, status=self.photo_status, update=self.update_controls,
+        )
+
+    def build_split(self, page: ttk.Frame) -> None:
         page.columnconfigure(0, weight=1)
-        page.rowconfigure(1, weight=1)
-        ttk.Label(page, text="PDFs, in order", font=self.heading_font).grid(row=0, column=0, sticky="w")
-        list_frame = ttk.Frame(page)
-        list_frame.grid(row=1, column=0, sticky="nsew", pady=(6, 8))
-        list_frame.columnconfigure(0, weight=1)
-        list_frame.rowconfigure(0, weight=1)
-        self.merge_tree = ttk.Treeview(
-            list_frame, columns=("name", "pages", "folder"), show="headings", height=6, selectmode="extended"
+        page.rowconfigure(5, weight=1)
+        ttk.Label(page, text="Source PDF", font=self.heading_font).grid(row=0, column=0, sticky="w")
+        self.split_choose = ttk.Button(page, text="Choose PDF…", command=self.choose_split)
+        self.split_choose.grid(row=1, column=1, sticky="e")
+        ttk.Label(page, textvariable=self.split_name, wraplength=350).grid(row=1, column=0, sticky="w")
+        ttk.Label(page, text="Page ranges (optional)", font=self.heading_font).grid(
+            row=2, column=0, sticky="w", pady=(24, 6)
         )
-        self.merge_tree.heading("name", text="Name", anchor="w")
-        self.merge_tree.heading("pages", text="Pages", anchor="e")
-        self.merge_tree.heading("folder", text="Folder", anchor="w")
-        self.merge_tree.column("name", width=190, anchor="w")
-        self.merge_tree.column("pages", width=60, anchor="e", stretch=False)
-        self.merge_tree.column("folder", width=230, anchor="w")
-        self.merge_tree.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.merge_tree.yview)
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        self.merge_tree.configure(yscrollcommand=scrollbar.set)
-        self.merge_tree.bind("<<TreeviewSelect>>", lambda event: self.update_controls())
-        self.merge_tree.bind("<Delete>", lambda event: self.remove_selected_pdfs())
-        self.merge_tree.bind("<BackSpace>", lambda event: self.remove_selected_pdfs())
-
-        buttons = ttk.Frame(page)
-        buttons.grid(row=2, column=0, sticky="w")
-        self.add_pdfs_button = ttk.Button(buttons, text="Add PDFs…", command=self.choose_pdfs)
-        self.add_pdfs_button.grid(row=0, column=0)
-        self.remove_pdfs_button = ttk.Button(buttons, text="Remove", command=self.remove_selected_pdfs)
-        self.remove_pdfs_button.grid(row=0, column=1, padx=(8, 0))
-        self.move_up_button = ttk.Button(buttons, text="Move Up", command=lambda: self.move_selected_pdfs(-1))
-        self.move_up_button.grid(row=0, column=2, padx=(8, 0))
-        self.move_down_button = ttk.Button(
-            buttons, text="Move Down", command=lambda: self.move_selected_pdfs(1)
-        )
-        self.move_down_button.grid(row=0, column=3, padx=(8, 0))
-
-        ttk.Separator(page).grid(row=3, column=0, sticky="ew", pady=16)
+        self.range_entry = ttk.Entry(page, textvariable=self.ranges)
+        self.range_entry.grid(row=3, column=0, columnspan=2, sticky="ew")
+        ttk.Label(
+            page, text="Leave blank for one PDF per page.\nEnter 1-3, 4, 5-7 to save three separate PDFs.",
+            justify="left",
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=8)
+        ttk.Separator(page).grid(row=6, column=0, columnspan=2, sticky="ew", pady=16)
         footer = ttk.Frame(page)
-        footer.grid(row=4, column=0, sticky="ew")
+        footer.grid(row=7, column=0, columnspan=2, sticky="ew")
         footer.columnconfigure(0, weight=1)
-        ttk.Label(footer, textvariable=self.merge_status, wraplength=300).grid(row=0, column=0, sticky="w")
-        self.merge_reveal_button = ttk.Button(
-            footer, text=f"Show in {system.file_manager_name()}", command=self.reveal_merged
+        ttk.Label(footer, textvariable=self.split_status, wraplength=260).grid(row=0, column=0, sticky="w")
+        self.split_reveal = ttk.Button(footer, text=f"Show in {system.file_manager_name()}")
+        self.split_reveal.grid(row=0, column=1, padx=8)
+        self.split_reveal.grid_remove()
+        self.split_button = ttk.Button(footer, text="Split PDF…", command=self.split)
+        self.split_button.grid(row=0, column=2)
+
+    def choose_split(self) -> None:
+        if self.busy:
+            return
+        name = filedialog.askopenfilename(parent=self.root, title="Choose PDF", filetypes=PDF_FILE_TYPES)
+        if name:
+            self.set_split_source(Path(name))
+
+    def set_split_source(self, path: Path) -> None:
+        try:
+            path = path.expanduser().resolve()
+            count = pdf_page_count(path)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Cannot open PDF", str(exc), parent=self.root)
+            return
+        self.split_source = path
+        self.split_name.set(f"{path.name} ({plural(count, 'page')})")
+        self.ranges.set("")
+        self.split_reveal.grid_remove()
+        self.split_status.set("Existing files will be kept.")
+        self.update_controls()
+
+    def split(self) -> None:
+        if self.busy or self.split_source is None:
+            return
+        folder = filedialog.askdirectory(
+            parent=self.root, title="Save split PDFs in", initialdir=self.split_source.parent, mustexist=True
         )
-        self.merge_reveal_button.grid(row=0, column=1, padx=(8, 0))
-        self.merge_reveal_button.grid_remove()
-        self.merge_button = ttk.Button(footer, text="Merge PDFs", command=self.merge)
-        self.merge_button.grid(row=0, column=2, padx=(8, 0))
+        if folder:
+            self.split_status.set("Splitting PDF…")
+            self.start_tool("split", split_pdf, self.split_source, Path(folder), self.ranges.get())
+
+    def choose_photos(self) -> None:
+        if self.busy:
+            return
+        patterns = " ".join(f"*{ext}" for ext in IMAGE_EXTENSIONS)
+        files = filedialog.askopenfilenames(
+            parent=self.root, title="Add photos", filetypes=[("Images", patterns)]
+        )
+        if files:
+            self.add_photos(files)
+
+    def add_photos(self, files: Iterable[str]) -> None:
+        for name in files:
+            path = Path(name).expanduser().resolve()
+            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS and path not in self.photos:
+                self.photos.append(path)
+        self.refresh_photos()
+
+    def refresh_photos(self) -> None:
+        tree = self.photo_list.tree
+        tree.delete(*tree.get_children())
+        for page, path in enumerate(self.photos, 1):
+            tree.insert("", "end", iid=str(path), values=(path.name, page, display_folder(path.parent)))
+        self.photo_status.set(f"{plural(len(self.photos), 'photo')} · One page per photo")
+        self.photo_list.reveal_button.grid_remove()
+        self.update_controls()
+
+    def remove_photos(self) -> None:
+        if not self.busy:
+            selected = set(self.photo_list.tree.selection())
+            self.photos = [path for path in self.photos if str(path) not in selected]
+            self.refresh_photos()
+
+    def move_photos(self, step: int) -> None:
+        if not self.busy:
+            self.photo_list.move(self.photos, step, self.refresh_photos)
+            self.update_controls()
+
+    def create_pdf(self) -> None:
+        if self.busy or not self.photos:
+            return
+        name = filedialog.asksaveasfilename(
+            parent=self.root, title="Save photos as a new PDF", initialdir=self.photos[0].parent,
+            initialfile=f"{self.photos[0].stem} photos.pdf", defaultextension=".pdf",
+            filetypes=PDF_FILE_TYPES, confirmoverwrite=False,
+        )
+        if name:
+            output = Path(name)
+            if output.suffix.lower() != ".pdf":
+                output = output.with_name(output.name + ".pdf")
+            self.photo_status.set("Creating PDF…")
+            self.photo_list.output = output
+            self.start_tool("photos", photos_to_pdf, list(self.photos), output)
+
+    def start_tool(self, task, operation, *args) -> None:
+        def work():
+            try:
+                result = operation(*args, cancel=self.cancel)
+            except Exception as exc:
+                self.events.put(("tool result", task, None, str(exc)))
+            else:
+                self.events.put(("tool result", task, result, None))
+
+        self.set_busy(True)
+        self.active_task = task
+        self.cancel.clear()
+        self.worker = threading.Thread(target=work)
+        self.worker.start()
+        self.root.after(100, self.poll)
+
+    def finish_tool(self, task, result, error) -> None:
+        self.set_busy(False)
+        if error is not None:
+            status = self.photo_status if task == "photos" else self.split_status
+            status.set("Check the files and try again.")
+            messagebox.showerror("Could not save PDFs", error, parent=self.root)
+        elif task == "photos":
+            self.photos.clear()
+            self.refresh_photos()
+            self.photo_status.set(f"Created {plural(result, 'page')} in one PDF.")
+            self.photo_list.reveal_button.grid()
+        else:
+            self.split_status.set(f"Created {plural(len(result), 'PDF')}.")
+            self.split_reveal.configure(command=lambda: system.reveal(result[0]))
+            self.split_reveal.grid()
 
     # Documents
 
@@ -458,6 +672,9 @@ class App:
             elif event[0] == "done":
                 self.finish(event[1], event[2])
                 return
+            elif event[0] == "tool result":
+                self.finish_tool(*event[1:])
+                return
             else:
                 self.finish_merge(event)
                 return
@@ -538,7 +755,7 @@ class App:
     def remove_selected_pdfs(self) -> None:
         if self.busy:
             return
-        selected = {Path(item) for item in self.merge_tree.selection()}
+        selected = {Path(item) for item in self.merge_list.tree.selection()}
         self.pdfs = [path for path in self.pdfs if path not in selected]
         for path in selected:
             self.pdf_pages.pop(path, None)
@@ -546,25 +763,15 @@ class App:
         self.merge_status.set(self.merge_hint())
 
     def move_selected_pdfs(self, step: int) -> None:
-        """Move the selected PDFs one place up (-1) or down (1), keeping their order."""
-        if self.busy:
-            return
-        selected = [Path(item) for item in self.merge_tree.selection()]
-        positions = sorted(self.pdfs.index(path) for path in selected)
-        if not positions or positions[0] + step < 0 or positions[-1] + step >= len(self.pdfs):
-            return
-        for position in positions if step < 0 else reversed(positions):
-            self.pdfs[position], self.pdfs[position + step] = self.pdfs[position + step], self.pdfs[position]
-        self.refresh_merge_list()
-        self.merge_tree.selection_set([str(path) for path in selected])
-        self.merge_tree.see(str(selected[0]))
-        self.update_controls()
+        if not self.busy:
+            self.merge_list.move(self.pdfs, step, self.refresh_merge_list)
+            self.update_controls()
 
     def refresh_merge_list(self) -> None:
-        self.merge_tree.delete(*self.merge_tree.get_children())
+        self.merge_list.tree.delete(*self.merge_list.tree.get_children())
         for path in self.pdfs:
             pages = self.pdf_pages.get(path)
-            self.merge_tree.insert(
+            self.merge_list.tree.insert(
                 "",
                 "end",
                 iid=str(path),
@@ -583,7 +790,7 @@ class App:
             initialfile=f"{first.stem} merged.pdf",
             defaultextension=".pdf",
             filetypes=PDF_FILE_TYPES,
-            # DocZap asks below, about the exact file it will write. Windows and
+            # Kerf asks below, about the exact file it will write. Windows and
             # Linux honour this; macOS ignores it and its panel always asks too.
             confirmoverwrite=False,
         )
@@ -640,7 +847,7 @@ class App:
             self.events.put(("merge cancelled",))
         except FileExistsError:
             message = (
-                f"{output.name} was created or changed while DocZap was merging, so it was "
+                f"{output.name} was created or changed while Kerf was merging, so it was "
                 "left as it is. Merge again to choose what to do."
             )
             self.events.put(("merge failed", message))
@@ -657,25 +864,23 @@ class App:
             self.pdf_pages.clear()
             self.refresh_merge_list()
             self.merge_status.set(f"Created {output.name} ({plural(pages, 'page')}).")
-            self.merged_output = output
-            self.merge_reveal_button.grid()
+            self.merge_list.output = output
+            self.merge_list.reveal_button.grid()
         elif event[0] == "merge cancelled":
             self.merge_status.set("Merge cancelled.")
         else:
             self.merge_status.set("The PDFs were not merged.")
             messagebox.showerror("The PDFs were not merged", event[1], parent=self.root)
 
-    def reveal_merged(self) -> None:
-        if self.merged_output is not None:
-            system.reveal(self.merged_output)
-
-    # State
+    # Window state
 
     def set_busy(self, busy: bool) -> None:
         self.busy = busy
         if busy:
             self.reveal_button.grid_remove()
-            self.merge_reveal_button.grid_remove()
+            self.merge_list.reveal_button.grid_remove()
+            self.photo_list.reveal_button.grid_remove()
+            self.split_reveal.grid_remove()
             self.root.configure(cursor="watch")
         else:
             self.active_task = None
@@ -684,9 +889,6 @@ class App:
         self.update_controls()
 
     def update_controls(self) -> None:
-        def enable(widget: ttk.Widget, enabled: bool) -> None:
-            widget.state(["!disabled"] if enabled else ["disabled"])
-
         idle = not self.busy
         has_selection = bool(self.tree.selection())
         enable(self.add_button, idle)
@@ -699,16 +901,11 @@ class App:
         # On macOS a default button stays blue even when disabled.
         self.convert_button.configure(default="active" if can_convert else "normal")
 
-        selected_pdfs = self.merge_tree.selection()
-        has_pdf_selection = bool(selected_pdfs)
-        positions = sorted(self.pdfs.index(Path(item)) for item in selected_pdfs if Path(item) in self.pdfs)
-        enable(self.add_pdfs_button, idle)
-        enable(self.remove_pdfs_button, idle and has_pdf_selection)
-        enable(self.move_up_button, idle and bool(positions) and positions[0] > 0)
-        enable(self.move_down_button, idle and bool(positions) and positions[-1] < len(self.pdfs) - 1)
-        can_merge = idle and len(self.pdfs) >= 2
-        enable(self.merge_button, can_merge)
-        self.merge_button.configure(default="active" if can_merge else "normal")
+        self.merge_list.update(self.pdfs, idle, 2)
+        self.photo_list.update(self.photos, idle, 1)
+        enable(self.split_choose, idle)
+        enable(self.range_entry, idle)
+        enable(self.split_button, idle and self.split_source is not None)
 
     def poll_shutdown(self) -> None:
         # Tk stays responsive until the worker has stopped the renderer and
@@ -722,8 +919,8 @@ class App:
         if self.closing:
             return
         if self.busy and not messagebox.askokcancel(
-            "Quit DocZap?",
-            "DocZap is still working on your files. Quit anyway?",
+            "Quit Kerf?",
+            "Kerf is still working on your files. Quit anyway?",
             icon=messagebox.WARNING,
             parent=self.root,
         ):
@@ -733,6 +930,10 @@ class App:
             self.cancel.set()
             if self.active_task == "merge":
                 self.merge_status.set("Stopping merge…")
+            elif self.active_task == "photos":
+                self.photo_status.set("Stopping…")
+            elif self.active_task == "split":
+                self.split_status.set("Stopping…")
             else:
                 self.status.set("Stopping conversion…")
             # The existing poll callback takes over shutdown.
@@ -741,10 +942,9 @@ class App:
 
 
 def main() -> int:
-    # Not user features: CI converts and merges real files through each frozen
-    # bundle to check LibreOffice, pypdf, and crypto without opening a window.
+    # CI exercises each workflow in the frozen app without opening a window.
     if sys.argv[1:2] == ["--check-convert"] and len(sys.argv) in (4, 5):
-        from doczap.conversion import convert_document
+        from kerf.conversion import convert_document
 
         overwrite = sys.argv[4:5] == ["--overwrite"]
         if len(sys.argv) == 5 and not overwrite:
@@ -756,13 +956,19 @@ def main() -> int:
             return 1
         return 0
     if sys.argv[1:2] == ["--check-merge"] and len(sys.argv) >= 5:
-        from doczap.merge import merge_pdfs
+        from kerf.merge import merge_pdfs
 
         try:
             merge_pdfs(sys.argv[3:], sys.argv[2])
         except Exception as exc:
             print(exc, file=sys.stderr)
             return 1
+        return 0
+    if sys.argv[1:2] == ["--check-photos"] and len(sys.argv) >= 4:
+        photos_to_pdf(sys.argv[3:], sys.argv[2])
+        return 0
+    if sys.argv[1:2] == ["--check-split"] and len(sys.argv) == 4:
+        split_pdf(sys.argv[2], sys.argv[3])
         return 0
     # macOS passes a -psn_ process serial number when an app is opened from Finder.
     files = [arg for arg in sys.argv[1:] if not arg.startswith("-psn_")]

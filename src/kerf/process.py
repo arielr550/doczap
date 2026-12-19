@@ -117,7 +117,7 @@ def run_process(
     env = renderer_environment(env)
     job = None
     if sys.platform == "win32":
-        from doczap.windows_process import WindowsJob
+        from kerf.windows_process import WindowsJob
         job = WindowsJob()
         try:
             process = job.start(command, env)

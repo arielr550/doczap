@@ -1,11 +1,11 @@
-"""Build the DocZap desktop app with PyInstaller.
+"""Build the Kerf desktop app with PyInstaller.
 
-macOS writes dist/DocZap.app, which needs LibreOffice installed, and a zip of
-it for releases:
+macOS writes dist/Kerf.app and a zip for releases. Only DOCX conversion
+needs LibreOffice installed:
 
     uv run --managed-python --group build python scripts/build_app.py
 
-Windows writes a portable dist/DocZap folder with LibreOffice inside, plus a
+Windows writes a portable dist/Kerf folder with LibreOffice inside, plus a
 zip of it. Use an official Python Software Foundation Windows Python (from
 python.org, so the bundled Python binaries are Authenticode-signed) and pass
 the official LibreOffice installer to take LibreOffice from:
@@ -37,9 +37,10 @@ BUILD_DIR = PROJECT_ROOT / "build"
 ICON_PATH = PROJECT_ROOT / "assets" / "logo.png"
 # The tile inside the 1024 px icon, without the margin macOS icons keep.
 ICON_TILE = (100, 100, 924, 924)
-APP_NAME = "DocZap"
+APP_NAME = "Kerf"
+# Preserve the macOS identity across the DocZap rename.
 BUNDLE_ID = "io.github.arielr550.doczap"
-ENTRY_SCRIPT = "from doczap.desktop import main\n\nraise SystemExit(main())\n"
+ENTRY_SCRIPT = "from kerf.desktop import main\n\nraise SystemExit(main())\n"
 # Per-language settings in LibreOffice's share/registry.
 LANGUAGE_SETTINGS = ("Langpack-", "cjk_", "ctl_", "ctlseqcheck_")
 # The dictionaries (spelling and hyphenation) of a default English install.
@@ -62,6 +63,7 @@ WINDOWS_EXTRA_PYTHON_NOTICES = (
 # PyInstaller's bootloader and runtime hooks are part of every frozen app.
 BUNDLED_PACKAGES: dict[str, tuple[str, ...]] = {
     "pypdf": ("LICENSE",),
+    "Pillow": ("LICENSE",),
     "cryptography": ("LICENSE", "LICENSE.APACHE", "LICENSE.BSD"),
     "cffi": ("LICENSE",),
     "pycparser": ("LICENSE",),
@@ -96,7 +98,7 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
         "$json = ConvertTo-Json -InputObject $results -Compress; "
         "[IO.File]::WriteAllText($env:DOCZAP_SIG_OUT, $json, [Text.UTF8Encoding]::new($false))"
     )
-    with tempfile.TemporaryDirectory(prefix="doczap-sig-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="kerf-sig-") as temporary:
         paths_file = Path(temporary) / "paths.json"
         out_file = Path(temporary) / "out.json"
         paths_file.write_text(json.dumps([str(path) for path in paths]), encoding="utf-8")
@@ -220,12 +222,12 @@ def notice_names(platform_name: str | None = None) -> list[str]:
         ]
     else:
         python = sorted(f"Python/{path.name}" for path in PYTHON_NOTICES.glob("LICENSE.*.txt"))
-    return ["DocZap.txt", *(f"{name}.txt" for name in BUNDLED_PACKAGES), "Tk.txt", *python]
+    return ["Kerf.txt", *(f"{name}.txt" for name in BUNDLED_PACKAGES), "Tk.txt", *python]
 
 
 def copy_license_notices(destination: Path) -> None:
     destination.mkdir()
-    shutil.copyfile(PROJECT_ROOT / "LICENSE", destination / "DocZap.txt")
+    shutil.copyfile(PROJECT_ROOT / "LICENSE", destination / "Kerf.txt")
     shutil.copyfile(PROJECT_ROOT / "licenses" / "Tk.txt", destination / "Tk.txt")
     if sys.platform == "win32":
         # Official PSF Windows Python ships its own LICENSE.txt (covering PSF,
@@ -257,8 +259,8 @@ def copy_license_notices(destination: Path) -> None:
 def run_pyinstaller(icon: Path, *extra: str) -> None:
     from PyInstaller.__main__ import run
 
-    # Launching through a module inside the package keeps doczap's data files
-    # (the window logo) where doczap.desktop expects them.
+    # Launching through a module inside the package keeps kerf's data files
+    # (the window logo) where kerf.desktop expects them.
     entry = BUILD_DIR / f"{APP_NAME}.py"
     entry.write_text(ENTRY_SCRIPT, encoding="utf-8")
     run(
@@ -267,9 +269,7 @@ def run_pyinstaller(icon: Path, *extra: str) -> None:
             "--name", APP_NAME,
             "--windowed",
             "--icon", str(icon),
-            "--collect-data", "doczap",
-            # Pillow builds the icon. The Tk app loads its PNG directly.
-            "--exclude-module", "PIL",
+            "--collect-data", "kerf",
             "--distpath", str(DIST_DIR),
             "--workpath", str(BUILD_DIR / "pyinstaller"),
             "--specpath", str(BUILD_DIR),
@@ -311,6 +311,15 @@ def build_macos() -> Path:
                     "CFBundleTypeRole": "Viewer",
                     "LSHandlerRank": "Alternate",
                     "LSItemContentTypes": ["com.adobe.pdf"],
+                },
+                {
+                    "CFBundleTypeName": "Image",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                    "LSItemContentTypes": [
+                        "public.jpeg", "public.png", "org.webmproject.webp",
+                        "com.microsoft.bmp", "com.compuserve.gif", "public.tiff",
+                    ],
                 },
             ],
         }
@@ -478,7 +487,7 @@ def build_windows(msi: Path) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build the DocZap desktop app.")
+    parser = argparse.ArgumentParser(description="Build the Kerf desktop app.")
     parser.add_argument(
         "--libreoffice-msi",
         type=Path,

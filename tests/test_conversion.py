@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from doczap import system
-from doczap.conversion import convert_document, select_converter
-from doczap.converters.libreoffice import LibreOfficeConverter
+from kerf import system
+from kerf.conversion import convert_document, select_converter
+from kerf.converters.libreoffice import LibreOfficeConverter
 
 
 def fake_soffice(pdf_bytes: bytes | None):
@@ -37,7 +37,7 @@ class ConversionTests(unittest.TestCase):
             input_path.touch()
             converter = Mock()
 
-            with patch("doczap.conversion.select_converter", return_value=converter):
+            with patch("kerf.conversion.select_converter", return_value=converter):
                 result = convert_document(input_path)
 
             expected = input_path.resolve().with_suffix(".pdf")
@@ -53,14 +53,14 @@ class ConversionTests(unittest.TestCase):
 
 class LibreOfficeConverterTests(unittest.TestCase):
     def setUp(self) -> None:
-        which = patch("doczap.converters.libreoffice.shutil.which", return_value="/usr/bin/soffice")
+        which = patch("kerf.converters.libreoffice.shutil.which", return_value="/usr/bin/soffice")
         which.start()
         self.addCleanup(which.stop)
         cache_root = tempfile.TemporaryDirectory()
         self.addCleanup(cache_root.cleanup)
-        self.profile_cache = Path(cache_root.name) / "doczap" / "lo-profile"
+        self.profile_cache = Path(cache_root.name) / "kerf" / "lo-profile"
         cache = patch(
-            "doczap.converters.libreoffice.profile_cache_dir", return_value=self.profile_cache
+            "kerf.converters.libreoffice.profile_cache_dir", return_value=self.profile_cache
         )
         cache.start()
         self.addCleanup(cache.stop)
@@ -71,7 +71,7 @@ class LibreOfficeConverterTests(unittest.TestCase):
     def test_cached_profile_is_reused_when_free(self) -> None:
         with tempfile.TemporaryDirectory() as output_dir:
             with patch(
-                "doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")
+                "kerf.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")
             ) as run:
                 LibreOfficeConverter()._run_soffice(Path("report.docx"), Path(output_dir))
 
@@ -83,16 +83,16 @@ class LibreOfficeConverterTests(unittest.TestCase):
             self.assertTrue(system.try_lock(held))
             with tempfile.TemporaryDirectory() as output_dir:
                 with patch(
-                    "doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")
+                    "kerf.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")
                 ) as run:
                     LibreOfficeConverter()._run_soffice(Path("report.docx"), Path(output_dir))
 
         self.assertNotIn(self.profile_cache.as_uri(), self.profile_used(run))
-        self.assertIn("doczap_lo_profile_", self.profile_used(run))
+        self.assertIn("kerf_lo_profile_", self.profile_used(run))
 
     def run_with_fake_soffice(self) -> None:
         with tempfile.TemporaryDirectory() as output_dir:
-            with patch("doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")):
+            with patch("kerf.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")):
                 LibreOfficeConverter()._run_soffice(Path("report.docx"), Path(output_dir))
 
     def test_profile_enforces_offline_settings_and_keeps_existing_entries(self) -> None:
@@ -122,16 +122,16 @@ class LibreOfficeConverterTests(unittest.TestCase):
 
     def test_timeout_is_bounded_and_reported(self) -> None:
         timeout = subprocess.TimeoutExpired(cmd=["soffice"], timeout=1)
-        with patch("doczap.converters.libreoffice.run_process", side_effect=timeout):
+        with patch("kerf.converters.libreoffice.run_process", side_effect=timeout):
             converter = LibreOfficeConverter(timeout_seconds=1)
             with self.assertRaisesRegex(RuntimeError, "timed out after 1 seconds"):
                 converter._run_soffice(Path("input.docx"), Path("."))
 
     def test_soffice_environment_and_docx_import_filter_are_passed(self) -> None:
         with (
-            patch("doczap.converters.libreoffice.soffice_environment", return_value={"EXTRA": "1"}),
+            patch("kerf.converters.libreoffice.soffice_environment", return_value={"EXTRA": "1"}),
             tempfile.TemporaryDirectory() as output_dir,
-            patch("doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")) as run,
+            patch("kerf.converters.libreoffice.run_process", side_effect=fake_soffice(b"pdf")) as run,
         ):
             LibreOfficeConverter()._run_soffice(Path("report.docx"), Path(output_dir))
 
@@ -147,7 +147,7 @@ class LibreOfficeConverterTests(unittest.TestCase):
             src.touch()
             dst.write_bytes(b"old pdf")
 
-            with patch("doczap.converters.libreoffice.run_process", side_effect=fake_soffice(None)):
+            with patch("kerf.converters.libreoffice.run_process", side_effect=fake_soffice(None)):
                 with self.assertRaisesRegex(RuntimeError, "could not be loaded"):
                     LibreOfficeConverter().convert(str(src), str(dst), overwrite=True)
 
@@ -165,7 +165,7 @@ class LibreOfficeConverterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             src = Path(temp_dir) / "report.docx"
             src.touch()
-            with patch("doczap.converters.libreoffice.run_process", return_value=noisy):
+            with patch("kerf.converters.libreoffice.run_process", return_value=noisy):
                 with self.assertRaises(RuntimeError) as raised:
                     LibreOfficeConverter().convert(str(src), str(src.with_suffix(".pdf")))
 
@@ -179,7 +179,7 @@ class LibreOfficeConverterTests(unittest.TestCase):
             dst = Path(temp_dir) / "final.pdf"
             src.touch()
 
-            with patch("doczap.converters.libreoffice.run_process", side_effect=fake_soffice(b"new pdf")):
+            with patch("kerf.converters.libreoffice.run_process", side_effect=fake_soffice(b"new pdf")):
                 LibreOfficeConverter().convert(str(src), str(dst), overwrite=True)
 
             self.assertEqual(dst.read_bytes(), b"new pdf")
@@ -203,19 +203,19 @@ class SystemAndLookupTests(unittest.TestCase):
         self.assertEqual(system.soffice_environment("darwin"), {"SAL_USE_VCLPLUGIN": "osx"})
         self.assertEqual(system.soffice_environment("win32"), {})
         self.assertEqual(system.soffice_environment("linux"), {})
-        self.assertEqual(system.cache_dir("darwin"), Path.home() / "Library" / "Caches" / "doczap")
+        self.assertEqual(system.cache_dir("darwin"), Path.home() / "Library" / "Caches" / "kerf")
         with patch.dict("os.environ", {"XDG_CACHE_HOME": "/xdg"}):
-            self.assertEqual(system.cache_dir("linux"), Path("/xdg/doczap"))
+            self.assertEqual(system.cache_dir("linux"), Path("/xdg/kerf"))
         with patch.dict("os.environ", {"LOCALAPPDATA": "/local"}):
-            self.assertEqual(system.cache_dir("win32"), Path("/local/doczap"))
+            self.assertEqual(system.cache_dir("win32"), Path("/local/kerf"))
         self.assertIsNone(system.bundled_soffice("win32"))
         with (
             patch.object(sys, "frozen", True, create=True),
-            patch.object(sys, "executable", str(Path("/DocZap/DocZap.exe"))),
+            patch.object(sys, "executable", str(Path("/Kerf/Kerf.exe"))),
         ):
             self.assertEqual(
                 system.bundled_soffice("win32"),
-                Path("/DocZap") / "LibreOffice" / "program" / "soffice.exe",
+                Path("/Kerf") / "LibreOffice" / "program" / "soffice.exe",
             )
             self.assertIsNone(system.bundled_soffice("darwin"))
 
@@ -235,14 +235,14 @@ class SystemAndLookupTests(unittest.TestCase):
             bundled = root / "soffice.exe"
             bundled.touch()
             with (
-                patch("doczap.converters.libreoffice.bundled_soffice", return_value=bundled),
-                patch("doczap.converters.libreoffice.shutil.which", return_value="/usr/bin/soffice"),
+                patch("kerf.converters.libreoffice.bundled_soffice", return_value=bundled),
+                patch("kerf.converters.libreoffice.shutil.which", return_value="/usr/bin/soffice"),
             ):
                 self.assertEqual(LibreOfficeConverter().soffice_binary, str(bundled))
 
             with (
-                patch("doczap.converters.libreoffice.shutil.which", return_value=None),
-                patch("doczap.converters.libreoffice.soffice_candidates", return_value=[bundled]),
+                patch("kerf.converters.libreoffice.shutil.which", return_value=None),
+                patch("kerf.converters.libreoffice.soffice_candidates", return_value=[bundled]),
             ):
                 self.assertEqual(LibreOfficeConverter().soffice_binary, str(bundled))
 
@@ -251,13 +251,13 @@ class SystemAndLookupTests(unittest.TestCase):
             real.touch()
             link = root / "soffice"
             link.symlink_to(real)
-            with patch("doczap.converters.libreoffice.shutil.which", return_value=str(link)):
+            with patch("kerf.converters.libreoffice.shutil.which", return_value=str(link)):
                 self.assertEqual(LibreOfficeConverter().soffice_binary, str(real.resolve()))
 
     def test_missing_soffice_fails_clearly(self) -> None:
         with (
-            patch("doczap.converters.libreoffice.shutil.which", return_value=None),
-            patch("doczap.converters.libreoffice.soffice_candidates", return_value=[]),
+            patch("kerf.converters.libreoffice.shutil.which", return_value=None),
+            patch("kerf.converters.libreoffice.soffice_candidates", return_value=[]),
         ):
             with self.assertRaisesRegex(RuntimeError, "was not found"):
                 LibreOfficeConverter()

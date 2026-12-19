@@ -20,13 +20,16 @@ from pypdf import PdfReader
 
 try:
     import tkinter as tk
-
-    from doczap import desktop
-
-    ROOT = tk.Tk()
-    ROOT.withdraw()
-except Exception:  # No tkinter module, or no display to open a window on.
+except ImportError:
     ROOT = None
+else:
+    from kerf import desktop
+
+    try:
+        ROOT = tk.Tk()
+        ROOT.withdraw()
+    except tk.TclError:
+        ROOT = None
 
 
 def tearDownModule() -> None:
@@ -47,7 +50,7 @@ class DesktopWindowTests(unittest.TestCase):
         self.folder = Path(temp_dir.name).resolve()
         self.root = ROOT
         self.addCleanup(self.clear_root)
-        soffice = patch("doczap.desktop.find_soffice", return_value="/usr/bin/soffice")
+        soffice = patch("kerf.desktop.find_soffice", return_value="/usr/bin/soffice")
         soffice.start()
         self.addCleanup(soffice.stop)
 
@@ -85,7 +88,7 @@ class DesktopWindowTests(unittest.TestCase):
         app.output_dir = out
         app.destination.set(desktop.FOLDER)
 
-        with patch("doczap.batch.convert_document", side_effect=fake_convert):
+        with patch("kerf.batch.convert_document", side_effect=fake_convert):
             app.convert()
             self.wait_until_idle(app)
 
@@ -99,8 +102,8 @@ class DesktopWindowTests(unittest.TestCase):
         app = desktop.App(self.root, [str(report)])
 
         with (
-            patch("doczap.desktop.messagebox.askyesnocancel", return_value=False),
-            patch("doczap.batch.convert_document") as convert,
+            patch("kerf.desktop.messagebox.askyesnocancel", return_value=False),
+            patch("kerf.batch.convert_document") as convert,
         ):
             app.convert()
         convert.assert_not_called()
@@ -108,8 +111,8 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertEqual(app.status.get(), "Skipped 1 existing PDF.")
 
         with (
-            patch("doczap.desktop.messagebox.askyesnocancel", return_value=None),
-            patch("doczap.batch.convert_document") as convert,
+            patch("kerf.desktop.messagebox.askyesnocancel", return_value=None),
+            patch("kerf.batch.convert_document") as convert,
         ):
             app.convert()
         convert.assert_not_called()
@@ -127,8 +130,8 @@ class DesktopWindowTests(unittest.TestCase):
             return True
 
         with (
-            patch("doczap.desktop.messagebox.askyesnocancel", side_effect=confirm),
-            patch("doczap.batch.convert_document") as convert,
+            patch("kerf.desktop.messagebox.askyesnocancel", side_effect=confirm),
+            patch("kerf.batch.convert_document") as convert,
         ):
             app.convert()
             self.wait_until_idle(app)
@@ -151,8 +154,8 @@ class DesktopWindowTests(unittest.TestCase):
         app.destination.set(desktop.FOLDER)
 
         with (
-            patch("doczap.desktop.messagebox.askyesnocancel", return_value=False) as question,
-            patch("doczap.batch.convert_document") as convert,
+            patch("kerf.desktop.messagebox.askyesnocancel", return_value=False) as question,
+            patch("kerf.batch.convert_document") as convert,
         ):
             app.convert()
 
@@ -167,9 +170,9 @@ class DesktopWindowTests(unittest.TestCase):
         app = desktop.App(self.root, [str(doc_a), str(doc_b)])
 
         with (
-            patch("doczap.desktop.find_soffice", return_value=None),
-            patch("doczap.desktop.messagebox.showerror") as error,
-            patch("doczap.batch.convert_document") as convert,
+            patch("kerf.desktop.find_soffice", return_value=None),
+            patch("kerf.desktop.messagebox.showerror") as error,
+            patch("kerf.batch.convert_document") as convert,
         ):
             app.convert()
 
@@ -189,6 +192,38 @@ class DesktopWindowTests(unittest.TestCase):
             time.sleep(0.01)
         self.root.update()
         self.assertFalse(app.busy)
+
+    def test_split_from_window(self):
+        source = self.pdf("pages.pdf", 100, 200, 300)
+        app = desktop.App(self.root)
+        self.assertTrue(app.merge_tab_selected())
+        app.notebook.select(1)
+        with patch("kerf.desktop.filedialog.askopenfilename", return_value=str(source)):
+            app.add_on_current_tab()
+        self.assertIn("3 pages", app.split_name.get())
+        app.ranges.set("1-2, 3")
+        with patch("kerf.desktop.filedialog.askdirectory", return_value=str(self.folder)):
+            app.run_current_tab()
+            self.wait_until_idle(app)
+        self.assertEqual(app.split_status.get(), "Created 2 PDFs.")
+        self.assertEqual(len(PdfReader(self.folder / "pages - 001-002.pdf").pages), 2)
+
+    def test_photo_order_and_save_from_window(self):
+        from PIL import Image
+
+        portrait, landscape = self.folder / "one.JPG", self.folder / "two.png"
+        Image.new("RGB", (10, 20)).save(portrait)
+        Image.new("RGB", (20, 10)).save(landscape)
+        app = desktop.App(self.root, [str(portrait), str(landscape)])
+        app.photo_list.tree.selection_set(str(landscape))
+        app.move_photos(-1)
+        output = self.folder / "album.pdf"
+        with patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(output)):
+            app.run_current_tab()
+            self.wait_until_idle(app)
+        first, second = PdfReader(output).pages
+        self.assertGreater(first.mediabox.width, second.mediabox.width)
+        self.assertEqual(app.photos, [])
 
     def test_opened_pdfs_go_to_the_merge_tab(self) -> None:
         report = self.document("report.docx")
@@ -217,15 +252,15 @@ class DesktopWindowTests(unittest.TestCase):
         broken.write_bytes(b"not a pdf")
 
         with (
-            patch("doczap.desktop.messagebox.showerror") as error,
+            patch("kerf.desktop.messagebox.showerror") as error,
             self.assertLogs("pypdf", level="WARNING"),
         ):
             app = desktop.App(self.root, [str(first), str(broken), str(second)])
 
         self.assertEqual(app.pdfs, [first, second])
         self.assertEqual(app.pdf_pages, {first: 2, second: 1})
-        self.assertEqual(str(app.merge_tree.item(str(first), "values")[1]), "2")
-        self.assertEqual(str(app.merge_tree.item(str(second), "values")[1]), "1")
+        self.assertEqual(str(app.merge_list.tree.item(str(first), "values")[1]), "2")
+        self.assertEqual(str(app.merge_list.tree.item(str(second), "values")[1]), "1")
         self.assertIn("3 pages total", app.merge_status.get())
         error.assert_called_once()
         self.assertIn("broken.pdf", error.call_args.args[1])
@@ -234,20 +269,20 @@ class DesktopWindowTests(unittest.TestCase):
         a, b, c, d = (self.pdf(f"{name}.pdf") for name in "abcd")
         app = desktop.App(self.root, [str(a), str(b), str(c), str(d)])
 
-        app.merge_tree.selection_set([str(c), str(d)])
+        app.merge_list.tree.selection_set([str(c), str(d)])
         app.update_controls()
-        self.assertFalse(app.move_up_button.instate(["disabled"]))
-        self.assertTrue(app.move_down_button.instate(["disabled"]))
+        self.assertFalse(app.merge_list.move_up_button.instate(["disabled"]))
+        self.assertTrue(app.merge_list.move_down_button.instate(["disabled"]))
         app.move_selected_pdfs(-1)
         self.assertEqual(app.pdfs, [a, c, d, b])
         app.move_selected_pdfs(-1)
-        self.assertTrue(app.move_up_button.instate(["disabled"]))
-        self.assertFalse(app.move_down_button.instate(["disabled"]))
+        self.assertTrue(app.merge_list.move_up_button.instate(["disabled"]))
+        self.assertFalse(app.merge_list.move_down_button.instate(["disabled"]))
         app.move_selected_pdfs(-1)  # Already at the top: nothing moves.
         self.assertEqual(app.pdfs, [c, d, a, b])
-        self.assertEqual(set(app.merge_tree.selection()), {str(c), str(d)})
+        self.assertEqual(set(app.merge_list.tree.selection()), {str(c), str(d)})
 
-        app.merge_tree.selection_set([str(c)])
+        app.merge_list.tree.selection_set([str(c)])
         app.move_selected_pdfs(1)
         self.assertEqual(app.pdfs, [d, c, a, b])
 
@@ -257,10 +292,10 @@ class DesktopWindowTests(unittest.TestCase):
         first, second = self.pdf("first.pdf", 100, 110), self.pdf("second.pdf", 200)
         output = self.folder / "joined.pdf"
         app = desktop.App(self.root, [str(second), str(first)])
-        app.notebook.select(1)
-        self.assertFalse(app.merge_button.instate(["disabled"]))
+        self.assertTrue(app.merge_tab_selected())
+        self.assertFalse(app.merge_list.run_button.instate(["disabled"]))
 
-        with patch("doczap.desktop.filedialog.asksaveasfilename", return_value=str(output)):
+        with patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(output)):
             app.run_current_tab()
             self.wait_for_merge(app)
 
@@ -274,9 +309,9 @@ class DesktopWindowTests(unittest.TestCase):
         app = desktop.App(self.root, [str(first), str(second)])
 
         with (
-            patch("doczap.desktop.filedialog.asksaveasfilename", return_value=str(first)),
-            patch("doczap.desktop.messagebox.showerror") as error,
-            patch("doczap.desktop.merge_pdfs") as merge,
+            patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(first)),
+            patch("kerf.desktop.messagebox.showerror") as error,
+            patch("kerf.desktop.merge_pdfs") as merge,
         ):
             app.merge()
 
@@ -291,9 +326,9 @@ class DesktopWindowTests(unittest.TestCase):
 
         # The dialog returned a name without .pdf, so it asked about a different file.
         with (
-            patch("doczap.desktop.filedialog.asksaveasfilename", return_value=str(self.folder / "joined")),
-            patch("doczap.desktop.messagebox.askyesno", return_value=False) as question,
-            patch("doczap.desktop.merge_pdfs") as merge,
+            patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(self.folder / "joined")),
+            patch("kerf.desktop.messagebox.askyesno", return_value=False) as question,
+            patch("kerf.desktop.merge_pdfs") as merge,
         ):
             app.merge()
 
@@ -321,7 +356,7 @@ class DesktopShutdownTests(unittest.TestCase):
     def test_confirmed_quit_during_merge_updates_merge_status(self) -> None:
         app = self.app()
         app.active_task = "merge"
-        with patch("doczap.desktop.messagebox.askokcancel", return_value=True):
+        with patch("kerf.desktop.messagebox.askokcancel", return_value=True):
             app.quit()
         self.assertTrue(app.cancel.is_set())
         self.assertTrue(app.closing)
@@ -330,7 +365,7 @@ class DesktopShutdownTests(unittest.TestCase):
 
     def test_confirmed_quit_cancels_then_waits_for_worker(self) -> None:
         app = self.app()
-        with patch("doczap.desktop.messagebox.askokcancel", return_value=True) as question:
+        with patch("kerf.desktop.messagebox.askokcancel", return_value=True) as question:
             app.quit()
             app.quit()
         self.assertEqual(question.call_count, 1)
@@ -346,14 +381,14 @@ class DesktopShutdownTests(unittest.TestCase):
 
     def test_declined_or_idle_quit(self) -> None:
         app = self.app()
-        with patch("doczap.desktop.messagebox.askokcancel", return_value=False):
+        with patch("kerf.desktop.messagebox.askokcancel", return_value=False):
             app.quit()
         self.assertFalse(app.cancel.is_set())
         self.assertFalse(app.closing)
         app.root.destroy.assert_not_called()
 
         app.busy = False
-        with patch("doczap.desktop.messagebox.askokcancel") as question:
+        with patch("kerf.desktop.messagebox.askokcancel") as question:
             app.quit()
         question.assert_not_called()
         app.root.destroy.assert_called_once_with()
@@ -383,11 +418,11 @@ class MergeConsentTests(unittest.TestCase):
 
     def merge(self, answer: bool = True) -> tuple:
         with (
-            patch("doczap.desktop.filedialog.asksaveasfilename", return_value=str(self.output)) as dialog,
-            patch("doczap.desktop.messagebox.askyesno", return_value=answer) as self.question,
+            patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(self.output)) as dialog,
+            patch("kerf.desktop.messagebox.askyesno", return_value=answer) as self.question,
         ):
             self.app.merge()
-        # DocZap asks itself, so the dialog must not ask as well (Windows, Linux).
+        # Kerf asks itself, so the dialog must not ask as well (Windows, Linux).
         self.assertIs(dialog.call_args.kwargs["confirmoverwrite"], False)
         if self.app.worker is None:
             return ()
@@ -403,7 +438,7 @@ class MergeConsentTests(unittest.TestCase):
         self.assertEqual(event[0], "merge failed")
         self.assertIn("joined.pdf was created or changed", event[1])
         self.assertEqual(self.output.read_bytes(), b"someone else's")
-        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".doczap_")])
+        self.assertFalse([p for p in self.folder.iterdir() if p.name.startswith(".kerf_")])
 
     def test_a_file_that_changes_after_consent_is_kept(self) -> None:
         from test_merge import write_pdf
@@ -451,7 +486,7 @@ class MergeConsentTests(unittest.TestCase):
     def test_invalid_or_unreadable_destination_fails_before_replace_prompt(self) -> None:
         with self.subTest("hard link to source"):
             os.link(self.app.pdfs[0], self.output)
-            with patch("doczap.desktop.messagebox.showerror") as error:
+            with patch("kerf.desktop.messagebox.showerror") as error:
                 self.assertEqual(self.merge(), ())
             self.question.assert_not_called()
             error.assert_called_once()
@@ -460,8 +495,8 @@ class MergeConsentTests(unittest.TestCase):
 
         with self.subTest("oserror checking output"):
             with (
-                patch("doczap.desktop.validate_output_path", side_effect=PermissionError("denied")),
-                patch("doczap.desktop.messagebox.showerror") as error,
+                patch("kerf.desktop.validate_output_path", side_effect=PermissionError("denied")),
+                patch("kerf.desktop.messagebox.showerror") as error,
             ):
                 self.assertEqual(self.merge(), ())
             self.question.assert_not_called()
@@ -476,7 +511,7 @@ class MergeConsentTests(unittest.TestCase):
                 if os.name == "nt":
                     self.skipTest(f"Windows user cannot create symlinks: {exc}")
                 raise
-            with patch("doczap.desktop.messagebox.showerror") as error:
+            with patch("kerf.desktop.messagebox.showerror") as error:
                 self.assertEqual(self.merge(), ())
             self.question.assert_not_called()
             self.assertIn("symbolic link", error.call_args.args[1])
@@ -487,7 +522,7 @@ class MergeConsentTests(unittest.TestCase):
         self.app.set_busy.side_effect = lambda busy: None
         self.app.cancel.set()
         # Simulate cancellation triggered right after merge_work starts.
-        with patch("doczap.desktop.merge_pdfs", side_effect=desktop.ConversionCancelled("cancelled")):
+        with patch("kerf.desktop.merge_pdfs", side_effect=desktop.ConversionCancelled("cancelled")):
             event = self.merge(answer=True)
 
         self.assertEqual(event, ("merge cancelled",))
@@ -498,18 +533,18 @@ class MergeConsentTests(unittest.TestCase):
 class DesktopEntryTests(unittest.TestCase):
     def test_convert_check_mode_does_not_open_a_window(self) -> None:
         with (
-            patch("sys.argv", ["DocZap", "--check-convert", "report.docx", "report.pdf", "--overwrite"]),
-            patch("doczap.conversion.convert_document", return_value=Path("report.pdf")) as convert,
-            patch("doczap.desktop.tk.Tk") as window,
+            patch("sys.argv", ["Kerf", "--check-convert", "report.docx", "report.pdf", "--overwrite"]),
+            patch("kerf.conversion.convert_document", return_value=Path("report.pdf")) as convert,
+            patch("kerf.desktop.tk.Tk") as window,
         ):
             self.assertEqual(desktop.main(), 0)
         window.assert_not_called()
         convert.assert_called_once_with("report.docx", "report.pdf", overwrite=True)
 
         with (
-            patch("sys.argv", ["DocZap", "--check-convert", "report.docx", "report.pdf"]),
-            patch("doczap.conversion.convert_document", side_effect=FileExistsError("exists")),
-            patch("doczap.desktop.tk.Tk") as window,
+            patch("sys.argv", ["Kerf", "--check-convert", "report.docx", "report.pdf"]),
+            patch("kerf.conversion.convert_document", side_effect=FileExistsError("exists")),
+            patch("kerf.desktop.tk.Tk") as window,
             redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(desktop.main(), 1)
@@ -522,14 +557,14 @@ class DesktopEntryTests(unittest.TestCase):
             folder = Path(temp_dir)
             pdfs = [str(write_pdf(folder / name, width)) for name, width in (("a.pdf", 100), ("b.pdf", 200))]
             output = folder / "joined.pdf"
-            with patch("doczap.desktop.tk.Tk") as window:
-                with patch("sys.argv", ["DocZap", "--check-merge", str(output), *pdfs]):
+            with patch("kerf.desktop.tk.Tk") as window:
+                with patch("sys.argv", ["Kerf", "--check-merge", str(output), *pdfs]):
                     self.assertEqual(desktop.main(), 0)
                 self.assertEqual([page.mediabox.width for page in PdfReader(output).pages], [100, 200])
 
                 output.write_bytes(b"old")
                 with (
-                    patch("sys.argv", ["DocZap", "--check-merge", str(output), *pdfs]),
+                    patch("sys.argv", ["Kerf", "--check-merge", str(output), *pdfs]),
                     redirect_stderr(io.StringIO()),
                 ):
                     self.assertEqual(desktop.main(), 1)

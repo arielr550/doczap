@@ -21,13 +21,13 @@ class InstallerTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.apps = self.root / "Applications with spaces"
         self.apps.mkdir()
-        self.app = self.apps / "DocZap.app"
+        self.app = self.apps / "Kerf.app"
         self.fixture = self.root / "release"
         self.fixture.mkdir()
-        self.new_app = self.fixture / "DocZap.app"
+        self.new_app = self.fixture / "Kerf.app"
         (self.new_app / "Contents" / "MacOS").mkdir(parents=True)
-        (self.new_app / "Contents" / "Info.plist").write_text("validated by stub")
-        executable = self.new_app / "Contents" / "MacOS" / "DocZap"
+        (self.new_app / "Contents" / "Info.plist").write_text("io.github.arielr550.doczap")
+        executable = self.new_app / "Contents" / "MacOS" / "Kerf"
         executable.write_text("new executable")
         executable.chmod(0o755)
         (self.new_app / "version").write_text("new")
@@ -44,7 +44,7 @@ class InstallerTests(unittest.TestCase):
         )
         self.tool("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
         self.tool("curl", ': > "$3"')
-        self.tool("ditto", 'cp -R "$FIXTURE/DocZap.app" "$4/DocZap.app"')
+        self.tool("ditto", 'cp -R "$FIXTURE/Kerf.app" "$4/Kerf.app"')
         self.tool(
             "codesign",
             'test "$1" = --verify; test "$2" = --deep; test "$3" = --strict; '
@@ -52,14 +52,15 @@ class InstallerTests(unittest.TestCase):
         )
         self.tool(
             "plutil",
-            'if [ "$1" = -extract ]; then echo "${BUNDLE_EXECUTABLE:-DocZap}"; fi',
+            'case "$2" in CFBundleExecutable) echo "${BUNDLE_EXECUTABLE:-Kerf}";; '
+            'CFBundleIdentifier) cat "$6";; esac',
         )
         self.tool(
             "mv",
             '''
 case "$1" in
-    */DocZap.app)
-        if [ "$1" != "$DOCZAP_APPS_DIR/DocZap.app" ]; then
+    */Kerf.app)
+        if [ "$1" != "$DOCZAP_APPS_DIR/Kerf.app" ]; then
             if [ "${SIGNAL_ON_INSTALL:-0}" = 1 ]; then
                 kill -TERM "$PPID"
                 exit 1
@@ -81,7 +82,8 @@ exec "$REAL_MV" "$@"
         path.chmod(0o755)
 
     def existing_app(self) -> None:
-        self.app.mkdir()
+        (self.app / "Contents").mkdir(parents=True)
+        (self.app / "Contents/Info.plist").write_text("io.github.arielr550.doczap")
         (self.app / "version").write_text("old")
 
     def run_installer(self, **env: str) -> subprocess.CompletedProcess[str]:
@@ -108,6 +110,11 @@ exec "$REAL_MV" "$@"
         self.assertEqual((self.app / "version").read_text(), "new")
         self.assert_clean()
 
+    def test_unrelated_kerf_app_is_preserved(self) -> None:
+        self.existing_app()
+        (self.app / "Contents/Info.plist").write_text("org.example.kerf")
+        self.assert_preserved(self.run_installer())
+
     def test_first_install(self) -> None:
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -119,8 +126,8 @@ exec "$REAL_MV" "$@"
             ("failed download", lambda: self.tool("curl", "exit 1"), {}),
             ("failed extraction", lambda: self.tool("ditto", "exit 1"), {}),
             ("missing bundle", lambda: self.tool("ditto", ":"), {}),
-            ("missing executable", lambda: (self.new_app / "Contents" / "MacOS" / "DocZap").unlink(), {}),
-            ("non-executable binary", lambda: (self.new_app / "Contents" / "MacOS" / "DocZap").chmod(0o644), {}),
+            ("missing executable", lambda: (self.new_app / "Contents" / "MacOS" / "Kerf").unlink(), {}),
+            ("non-executable binary", lambda: (self.new_app / "Contents" / "MacOS" / "Kerf").chmod(0o644), {}),
             ("invalid plist", lambda: self.tool("plutil", "exit 1"), {}),
             ("unexpected executable", lambda: None, {"BUNDLE_EXECUTABLE": "OtherApp"}),
             ("invalid signature", lambda: None, {"BAD_SIGNATURE": "1"}),

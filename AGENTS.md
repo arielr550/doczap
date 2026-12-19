@@ -1,6 +1,6 @@
-# DocZap
+# Kerf
 
-Local, private DOCX → PDF converter. A real rendering engine (LibreOffice,
+Offline PDF merging, splitting, photo import and DOCX conversion. A real rendering engine (LibreOffice,
 headless) does the layout, so the PDF matches the original document.
 
 ## Invariants

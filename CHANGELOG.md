@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Rename DocZap to Kerf and introduce the cut-paper icon. The Mac installer migrates existing DocZap installations.
+- Open on Merge PDFs. Split a PDF into pages or ranges and combine photos in a custom order. DOCX conversion remains available.
+- Package Pillow for offline image handling and check all four workflows in the Mac and Windows builds.
+
 ## 0.3.0
 
 - Merge PDFs: support AES-128 and AES-256 PDFs that only restrict printing or editing (no opening password), and bundle notices for `cryptography`, `cffi`, and `pycparser`.

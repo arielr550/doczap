@@ -1,15 +1,15 @@
-# Working with DocZap
+# Working with Kerf
 
 ## Run from source
 
 Install [uv](https://docs.astral.sh/uv/) and the latest
 [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/) for
 DOCX conversion. From a clone, install the locked dependencies, then open
-DocZap (use uv-managed Python on macOS to get Tk).
+Kerf (use uv-managed Python on macOS to get Tk).
 
 ```sh
 uv sync --locked
-uv run --managed-python --offline python -m doczap
+uv run --managed-python --offline python -m kerf
 ```
 
 ## Develop and test
@@ -51,8 +51,8 @@ Update its SHA-256 in `.github/actions/windows-python/action.yml` as well.
 
 Both builds write archives to `dist/`, with third-party notices in each app's
 `Licenses` folder. CI checks the notices, the macOS signature, the Windows
-Python Authenticode signatures, and a real conversion and merge through each
-packaged app. Pull requests test Python 3.10
+Python Authenticode signatures, and all four workflows through each packaged
+app. The Windows tests use the bundled LibreOffice. Pull requests test Python 3.10
 on Linux and 3.14.10 on Linux, macOS and Windows. CI keeps the app archives
 for seven days. Pushes to main run only the Linux tests on 3.14.10.
 Changes limited to top-level Markdown files skip these checks.

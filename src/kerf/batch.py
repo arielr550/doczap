@@ -11,9 +11,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from doczap.conversion import convert_document, default_output_path
-from doczap.process import ConversionCancelled, check_cancelled
-from doczap.utils.file_ops import FileIdentity
+from kerf.conversion import convert_document, default_output_path
+from kerf.process import ConversionCancelled, check_cancelled
+from kerf.utils.file_ops import FileIdentity
 
 
 @dataclass

@@ -33,8 +33,7 @@ class NativeInstallerTests(unittest.TestCase):
         self.app = self.apps / "DocZap.app"
         self.archive = Path(os.environ["DOCZAP_TEST_ZIP"]).resolve()
         self.previous = Path(os.environ["DOCZAP_PREVIOUS_ZIP"]).resolve()
-        result = self.install(self.previous)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        subprocess.run(["ditto", "-x", "-k", str(self.previous), str(self.apps)], check=True)
         self.assertEqual(self.version(), "0.1.0")
         self.original_executable = (self.app / "Contents/MacOS/DocZap").read_bytes()
 
@@ -62,16 +61,17 @@ class NativeInstallerTests(unittest.TestCase):
         extracted = self.folder / "expected"
         extracted.mkdir()
         subprocess.run(["ditto", "-x", "-k", str(self.archive), str(extracted)], check=True)
-        with (extracted / "DocZap.app/Contents/Info.plist").open("rb") as plist:
+        with (extracted / "Kerf.app/Contents/Info.plist").open("rb") as plist:
             expected = plistlib.load(plist)["CFBundleShortVersionString"]
         result = self.install(self.archive)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.app = self.apps / "Kerf.app"
         self.assertEqual(self.version(), expected)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(self.app)], check=True)
         self.assertEqual(list(self.apps.iterdir()), [self.app])
 
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts/check_app.py"), str(self.app / "Contents/MacOS/DocZap")],
+            [sys.executable, str(ROOT / "scripts/check_app.py"), str(self.app / "Contents/MacOS/Kerf")],
             check=True,
             timeout=120,
         )
@@ -86,14 +86,14 @@ class NativeInstallerTests(unittest.TestCase):
         extracted = self.folder / "unsigned"
         extracted.mkdir()
         subprocess.run(["ditto", "-x", "-k", str(self.archive), str(extracted)], check=True)
-        plist_path = extracted / "DocZap.app/Contents/Info.plist"
+        plist_path = extracted / "Kerf.app/Contents/Info.plist"
         with plist_path.open("rb") as plist:
             info = plistlib.load(plist)
         info["CFBundleShortVersionString"] = "999.0.0"
         with plist_path.open("wb") as plist:
             plistlib.dump(info, plist)
         archive = self.folder / "invalid signature.zip"
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(extracted / "DocZap.app"), str(archive)], check=True)
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(extracted / "Kerf.app"), str(archive)], check=True)
         self.assert_preserved(self.install(archive))
 
     def test_failed_move_restores_v010(self) -> None:
@@ -102,7 +102,7 @@ class NativeInstallerTests(unittest.TestCase):
         move = binaries / "mv"
         move.write_text(
             '#!/bin/sh\n'
-            'case "$1" in */.doczap-install.*/DocZap.app) exit 1;; esac\n'
+            'case "$1" in */.doczap-install.*/Kerf.app) exit 1;; esac\n'
             'exec /bin/mv "$@"\n'
         )
         move.chmod(0o755)
