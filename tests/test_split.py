@@ -15,7 +15,7 @@ class SplitTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = Path(folder.name).resolve()
         self.source = write_pdf(self.folder / "Report.pdf", 100, 200, 300, 400)
 
     def test_blank_splits_every_page(self):
@@ -66,7 +66,7 @@ class SplitTests(unittest.TestCase):
         colliding = self.folder / "Report - 003.pdf"
 
         def create_collision_on_third(produced, destination, **kwargs):
-            if destination == colliding:
+            if destination.name == colliding.name:
                 colliding.write_bytes(b"keep")
             return real_save_pdf(produced, destination, **kwargs)
 
@@ -84,7 +84,7 @@ class SplitTests(unittest.TestCase):
         colliding = self.folder / "Report - 003.pdf"
 
         def race_on_third(produced, destination, **kwargs):
-            if destination == colliding:
+            if destination.name == colliding.name:
                 replacement = self.folder / "other.tmp"
                 replacement.write_bytes(b"someone else's file")
                 replacement.replace(first_part)
