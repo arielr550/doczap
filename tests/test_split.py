@@ -58,3 +58,42 @@ class SplitTests(unittest.TestCase):
         with patch.object(PdfWriter, "write", stop_after_write), self.assertRaises(ConversionCancelled):
             split_pdf(self.source, self.folder, cancel=cancel)
         self.assertEqual(list(self.folder.iterdir()), [self.source])
+
+    def test_mid_publish_collision_rolls_back_created_parts(self):
+        from kerf import split as split_module
+
+        real_save_pdf = split_module.save_pdf
+        colliding = self.folder / "Report - 003.pdf"
+
+        def create_collision_on_third(produced, destination, **kwargs):
+            if destination == colliding:
+                colliding.write_bytes(b"keep")
+            return real_save_pdf(produced, destination, **kwargs)
+
+        with patch.object(split_module, "save_pdf", side_effect=create_collision_on_third):
+            with self.assertRaises(FileExistsError):
+                split_pdf(self.source, self.folder)
+        self.assertEqual(colliding.read_bytes(), b"keep")
+        self.assertCountEqual(self.folder.iterdir(), [self.source, colliding])
+
+    def test_rollback_keeps_a_published_part_if_another_program_replaced_it(self):
+        from kerf import split as split_module
+
+        real_save_pdf = split_module.save_pdf
+        first_part = self.folder / "Report - 001.pdf"
+        colliding = self.folder / "Report - 003.pdf"
+
+        def race_on_third(produced, destination, **kwargs):
+            if destination == colliding:
+                replacement = self.folder / "other.tmp"
+                replacement.write_bytes(b"someone else's file")
+                replacement.replace(first_part)
+                colliding.write_bytes(b"keep")
+            return real_save_pdf(produced, destination, **kwargs)
+
+        with patch.object(split_module, "save_pdf", side_effect=race_on_third):
+            with self.assertRaises(FileExistsError):
+                split_pdf(self.source, self.folder)
+        self.assertEqual(first_part.read_bytes(), b"someone else's file")
+        self.assertEqual(colliding.read_bytes(), b"keep")
+        self.assertFalse((self.folder / "Report - 002.pdf").exists())

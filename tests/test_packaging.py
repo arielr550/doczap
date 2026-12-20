@@ -119,6 +119,12 @@ class WindowsSignatureValidationTests(unittest.TestCase):
         counts = check_app.validate_windows_signatures(valid_windows_records())
         self.assertEqual(counts, (6, 1, 4))
 
+    def test_pillow_allowlist_matches_future_python_minor(self) -> None:
+        records = valid_windows_records()
+        records[3]["path"] = "_internal/PIL/_imaging.cp315-win_amd64.pyd"
+        counts = check_app.validate_windows_signatures(records)
+        self.assertEqual(counts, (6, 1, 4))
+
     def test_signed_kerf_executable_is_also_accepted(self) -> None:
         records = valid_windows_records()
         records[0] = {
@@ -233,6 +239,27 @@ class WindowsBuildPythonCheckTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     build_app.check_windows_python("3.14.10")
             self.assertIn("LICENSE.txt", str(ctx.exception))
+
+    def test_libreoffice_source_notice_clears_psmodulepath(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            libreoffice = root / "LibreOffice"
+            (libreoffice / "program").mkdir(parents=True)
+            (libreoffice / "program" / "soffice.exe").write_bytes(b"")
+            (libreoffice / "LICENSE.html").write_text("license", encoding="utf-8")
+            (libreoffice / "NOTICE").write_text("notice", encoding="utf-8")
+            notices = root / "Licenses"
+            notices.mkdir()
+
+            with (
+                mock.patch.dict(build_app.os.environ, {"PSModulePath": r"C:\pwsh\Modules"}, clear=False),
+                mock.patch.object(build_app.subprocess, "check_output", return_value="26.2.7.3\n") as run,
+            ):
+                build_app.write_libreoffice_source_notice(libreoffice, notices)
+
+            env = run.call_args.kwargs["env"]
+            self.assertFalse(any(key.lower() == "psmodulepath" for key in env))
+            self.assertIn("LibreOffice 26.2.7.3", (notices / "LibreOffice-source.txt").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ from kerf.batch import Job, Result, format_summary, output_key, plan_jobs, plura
 from kerf.converters.libreoffice import find_soffice
 from kerf.merge import merge_pdfs, pdf_page_count
 from kerf.photos import IMAGE_EXTENSIONS, photos_to_pdf
-from kerf.split import split_pdf
+from kerf.split import parse_page_ranges, split_pdf
 from kerf.process import ConversionCancelled
 from kerf.utils.file_ops import SUPPORTED_INPUTS, FileIdentity, file_identity, validate_output_path
 
@@ -26,6 +26,7 @@ WORD_FILE_TYPES = [("Word documents", " ".join(f"*{suffix}" for suffix in sorted
 PDF_FILE_TYPES = [("PDF documents", "*.pdf")]
 EMPTY_HINT = "Add the Word documents you want to turn into PDFs."
 MERGE_HINT = "Add the PDFs to merge. Their pages follow the list order, top to bottom."
+PHOTO_HINT = "Each photo becomes one page, in list order."
 BESIDE, FOLDER = "beside", "folder"
 
 
@@ -138,10 +139,11 @@ class App:
         self.merge_status = tk.StringVar(value=MERGE_HINT)
         self.photos: list[Path] = []
         self.split_source: Path | None = None
+        self.split_page_count = 0
         self.split_name = tk.StringVar(value="Choose a PDF to see its page count.")
         self.ranges = tk.StringVar()
         self.split_status = tk.StringVar(value="Save the new PDFs in a folder of your choice.")
-        self.photo_status = tk.StringVar(value="Each photo becomes one page, in list order.")
+        self.photo_status = tk.StringVar(value=PHOTO_HINT)
         self.events: queue.Queue[tuple] = queue.Queue()
         self.busy = False
         self.active_task: str | None = None
@@ -240,13 +242,15 @@ class App:
                 self.notebook.select(3)
         if photos:
             self.add_photos(photos)
-            self.notebook.select(2)
+            if self.photos:
+                self.notebook.select(2)
         if pdfs:
             if len(pdfs) == 1 and self.notebook.index("current") == 1:
                 self.set_split_source(Path(pdfs[0]))
             else:
                 self.add_pdfs(pdfs)
-                self.notebook.select(0)
+                if self.pdfs:
+                    self.notebook.select(0)
 
     def build_convert(self, page: ttk.Frame) -> None:
         heading_font = self.heading_font
@@ -384,7 +388,10 @@ class App:
     def choose_split(self) -> None:
         if self.busy:
             return
-        name = filedialog.askopenfilename(parent=self.root, title="Choose PDF", filetypes=PDF_FILE_TYPES)
+        initial = self.split_source.parent if self.split_source else Path.home()
+        name = filedialog.askopenfilename(
+            parent=self.root, title="Choose PDF", initialdir=initial, filetypes=PDF_FILE_TYPES
+        )
         if name:
             self.set_split_source(Path(name))
 
@@ -395,7 +402,11 @@ class App:
         except (ValueError, OSError) as exc:
             messagebox.showerror("Cannot open PDF", str(exc), parent=self.root)
             return
+        if count == 0:
+            messagebox.showerror("Cannot split PDF", "This PDF has no pages to split.", parent=self.root)
+            return
         self.split_source = path
+        self.split_page_count = count
         self.split_name.set(f"{path.name} ({plural(count, 'page')})")
         self.ranges.set("")
         self.split_reveal.grid_remove()
@@ -404,6 +415,11 @@ class App:
 
     def split(self) -> None:
         if self.busy or self.split_source is None:
+            return
+        try:
+            parse_page_ranges(self.ranges.get(), self.split_page_count)
+        except ValueError as exc:
+            messagebox.showerror("Invalid page ranges", str(exc), parent=self.root)
             return
         folder = filedialog.askdirectory(
             parent=self.root, title="Save split PDFs in", initialdir=self.split_source.parent, mustexist=True
@@ -415,14 +431,22 @@ class App:
     def choose_photos(self) -> None:
         if self.busy:
             return
-        patterns = " ".join(f"*{ext}" for ext in IMAGE_EXTENSIONS)
+        extensions = (
+            IMAGE_EXTENSIONS
+            if sys.platform in ("darwin", "win32")
+            else tuple(variant for ext in IMAGE_EXTENSIONS for variant in (ext, ext.upper()))
+        )
+        patterns = " ".join(f"*{ext}" for ext in extensions)
+        initial = self.photos[-1].parent if self.photos else Path.home()
         files = filedialog.askopenfilenames(
-            parent=self.root, title="Add photos", filetypes=[("Images", patterns)]
+            parent=self.root, title="Add photos", initialdir=initial, filetypes=[("Images", patterns)]
         )
         if files:
             self.add_photos(files)
 
     def add_photos(self, files: Iterable[str]) -> None:
+        if self.busy:
+            return
         for name in files:
             path = Path(name).expanduser().resolve()
             if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS and path not in self.photos:
@@ -434,7 +458,10 @@ class App:
         tree.delete(*tree.get_children())
         for page, path in enumerate(self.photos, 1):
             tree.insert("", "end", iid=str(path), values=(path.name, page, display_folder(path.parent)))
-        self.photo_status.set(f"{plural(len(self.photos), 'photo')} · One page per photo")
+        if self.photos:
+            self.photo_status.set(f"{plural(len(self.photos), 'photo')} · One page per photo")
+        else:
+            self.photo_status.set(PHOTO_HINT)
         self.photo_list.reveal_button.grid_remove()
         self.update_controls()
 
@@ -453,26 +480,64 @@ class App:
         if self.busy or not self.photos:
             return
         name = filedialog.asksaveasfilename(
-            parent=self.root, title="Save photos as a new PDF", initialdir=self.photos[0].parent,
+            parent=self.root, title="Save photos as PDF", initialdir=self.photos[0].parent,
             initialfile=f"{self.photos[0].stem} photos.pdf", defaultextension=".pdf",
             filetypes=PDF_FILE_TYPES, confirmoverwrite=False,
         )
-        if name:
+        if not name:
+            return
+        try:
             output = Path(name)
             if output.suffix.lower() != ".pdf":
-                output = output.with_name(output.name + ".pdf")
-            self.photo_status.set("Creating PDF…")
-            self.photo_list.output = output
-            self.start_tool("photos", photos_to_pdf, list(self.photos), output)
+                output = output.with_name(f"{output.name}.pdf")
+            output = output.parent.resolve() / output.name
+            validate_output_path(output, overwrite=True)
+            # Consent covers only the file the user was asked about. A file that
+            # appears later is never replaced, and one that changes is kept.
+            existing = file_identity(output)
+        except ValueError as exc:
+            messagebox.showerror("Cannot save here", str(exc), parent=self.root)
+            return
+        except OSError as exc:
+            messagebox.showerror("Could not check output file", str(exc), parent=self.root)
+            return
+        if existing is not None and not messagebox.askyesno(
+            "Replace existing PDF?",
+            f"{output.name} already exists.",
+            detail=f"It is in {display_folder(output.parent)}. Replace it?",
+            icon=messagebox.WARNING,
+            default=messagebox.NO,
+            parent=self.root,
+        ):
+            return
+        self.photo_status.set("Creating PDF…")
+        self.start_tool(
+            "photos",
+            photos_to_pdf,
+            list(self.photos),
+            output,
+            output=output,
+            overwrite=existing is not None,
+            replace_only=existing,
+        )
 
-    def start_tool(self, task, operation, *args) -> None:
+    def start_tool(self, task, operation, *args, output: Path | None = None, **kwargs) -> None:
         def work():
             try:
-                result = operation(*args, cancel=self.cancel)
+                result = operation(*args, cancel=self.cancel, **kwargs)
+            except FileExistsError as exc:
+                if task == "photos" and output is not None:
+                    message = (
+                        f"{output.name} was created or changed while Kerf was creating the PDF, "
+                        "so it was left as it is. Create the PDF again to choose what to do."
+                    )
+                else:
+                    message = str(exc)
+                self.events.put(("tool result", task, None, output, message))
             except Exception as exc:
-                self.events.put(("tool result", task, None, str(exc)))
+                self.events.put(("tool result", task, None, output, str(exc)))
             else:
-                self.events.put(("tool result", task, result, None))
+                self.events.put(("tool result", task, result, output, None))
 
         self.set_busy(True)
         self.active_task = task
@@ -481,16 +546,18 @@ class App:
         self.worker.start()
         self.root.after(100, self.poll)
 
-    def finish_tool(self, task, result, error) -> None:
+    def finish_tool(self, task, result, output, error) -> None:
         self.set_busy(False)
         if error is not None:
             status = self.photo_status if task == "photos" else self.split_status
             status.set("Check the files and try again.")
-            messagebox.showerror("Could not save PDFs", error, parent=self.root)
+            title = "Could not create PDF" if task == "photos" else "Could not split PDF"
+            messagebox.showerror(title, error, parent=self.root)
         elif task == "photos":
             self.photos.clear()
             self.refresh_photos()
             self.photo_status.set(f"Created {plural(result, 'page')} in one PDF.")
+            self.photo_list.output = output
             self.photo_list.reveal_button.grid()
         else:
             self.split_status.set(f"Created {plural(len(result), 'PDF')}.")
@@ -578,7 +645,7 @@ class App:
             self.libreoffice_notice.grid()
             messagebox.showerror(
                 "LibreOffice not found",
-                "Install LibreOffice to convert Word documents to PDF. Merging PDFs does not need it.",
+                "Install LibreOffice to convert Word documents to PDF. Merge, Split, and Photos do not need it.",
                 parent=self.root,
             )
             return
@@ -905,7 +972,9 @@ class App:
         self.photo_list.update(self.photos, idle, 1)
         enable(self.split_choose, idle)
         enable(self.range_entry, idle)
-        enable(self.split_button, idle and self.split_source is not None)
+        can_split = idle and self.split_source is not None
+        enable(self.split_button, can_split)
+        self.split_button.configure(default="active" if can_split else "normal")
 
     def poll_shutdown(self) -> None:
         # Tk stays responsive until the worker has stopped the renderer and
@@ -965,10 +1034,18 @@ def main() -> int:
             return 1
         return 0
     if sys.argv[1:2] == ["--check-photos"] and len(sys.argv) >= 4:
-        photos_to_pdf(sys.argv[3:], sys.argv[2])
+        try:
+            photos_to_pdf(sys.argv[3:], sys.argv[2])
+        except Exception as exc:
+            print(exc, file=sys.stderr)
+            return 1
         return 0
     if sys.argv[1:2] == ["--check-split"] and len(sys.argv) == 4:
-        split_pdf(sys.argv[2], sys.argv[3])
+        try:
+            split_pdf(sys.argv[2], sys.argv[3])
+        except Exception as exc:
+            print(exc, file=sys.stderr)
+            return 1
         return 0
     # macOS passes a -psn_ process serial number when an app is opened from Finder.
     files = [arg for arg in sys.argv[1:] if not arg.startswith("-psn_")]

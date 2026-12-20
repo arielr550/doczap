@@ -37,8 +37,8 @@ folder isn’t writable, in `~/Applications`.
 
 ## Before sharing
 
-Unlock password-protected PDFs first. Split and Photos always require new
-filenames. Merge and DOCX conversion ask before replacing files. PDFs can
+Unlock password-protected PDFs first. Split always requires new filenames.
+Merge, Photos, and DOCX conversion ask before replacing files. PDFs can
 retain hidden layers, annotations, and metadata, including JPEG location data.
 
 [Build and test](CONTRIBUTING.md) · [Report an issue](https://github.com/arielr550/kerf/issues) · [MIT license](LICENSE)

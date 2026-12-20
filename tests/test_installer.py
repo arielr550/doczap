@@ -60,7 +60,7 @@ class InstallerTests(unittest.TestCase):
             '''
 case "$1" in
     */Kerf.app)
-        if [ "$1" != "$KERF_APPS_DIR/Kerf.app" ]; then
+        if [ "$1" != "${KERF_APPS_DIR:-${DOCZAP_APPS_DIR:-}}/Kerf.app" ]; then
             if [ "${SIGNAL_ON_INSTALL:-0}" = 1 ]; then
                 kill -TERM "$PPID"
                 exit 1
@@ -118,6 +118,46 @@ exec "$REAL_MV" "$@"
     def test_first_install(self) -> None:
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.app / "version").read_text(), "new")
+        self.assert_clean()
+
+    def test_migrates_genuine_doczap_installation(self) -> None:
+        legacy = self.apps / "DocZap.app"
+        (legacy / "Contents").mkdir(parents=True)
+        (legacy / "Contents/Info.plist").write_text("io.github.arielr550.doczap")
+        (legacy / "version").write_text("old")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(legacy.exists())
+        self.assertEqual((self.app / "version").read_text(), "new")
+        self.assert_clean()
+
+    def test_unrelated_doczap_without_plist_is_preserved(self) -> None:
+        legacy = self.apps / "DocZap.app"
+        legacy.mkdir()
+        (legacy / "marker").write_text("unrelated")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual((legacy / "marker").read_text(), "unrelated")
+        self.assertEqual((self.app / "version").read_text(), "new")
+        self.assertCountEqual(self.apps.iterdir(), [self.app, legacy])
+
+    def test_legacy_doczap_env_overrides_are_honored(self) -> None:
+        seen_url = self.root / "seen-url.txt"
+        self.tool("curl", f'printf "%s" "$4" > "{seen_url}"; : > "$3"')
+        env = {k: v for k, v in self.env.items() if k not in ("KERF_APPS_DIR", "KERF_ZIP_URL")}
+        env["DOCZAP_APPS_DIR"] = str(self.apps)
+        env["DOCZAP_ZIP_URL"] = "https://example.invalid/legacy.zip"
+        result = subprocess.run(
+            ["sh", str(INSTALLER)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(seen_url.read_text(), "https://example.invalid/legacy.zip")
         self.assertEqual((self.app / "version").read_text(), "new")
         self.assert_clean()
 

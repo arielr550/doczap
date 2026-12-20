@@ -36,7 +36,7 @@ APP=$APPS_DIR/Kerf.app
 PREVIOUS=$APP
 # Keep the original bundle identifier across the rename.
 is_kerf() {
-    [ "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist")" = io.github.arielr550.doczap ]
+    [ "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null)" = io.github.arielr550.doczap ]
 }
 
 if [ -L "$APP" ] || { [ -e "$APP" ] && [ ! -d "$APP" ]; }; then
