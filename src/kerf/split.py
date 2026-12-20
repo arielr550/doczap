@@ -12,11 +12,11 @@ from pypdf.errors import PyPdfError
 
 from kerf.merge import copy_layers, read_pdf
 from kerf.process import check_cancelled
-from kerf.utils.file_ops import validate_input_path, validate_output_path
+from kerf.utils.file_ops import FileIdentity, file_identity, validate_input_path, validate_output_path
 from kerf.utils.save_pdf import save_pdf
 
 
-def _page_ranges(text: str, count: int) -> list[tuple[int, int]]:
+def parse_page_ranges(text: str, count: int) -> list[tuple[int, int]]:
     """Return inclusive, one-based page pairs in the requested order."""
     if not count:
         raise ValueError("This PDF has no pages to split.")
@@ -54,7 +54,7 @@ def split_pdf(
     folder = Path(destination_dir).expanduser().resolve()
     reader = read_pdf(path)
     count = len(reader.pages)
-    parts = _page_ranges(ranges, count)
+    parts = parse_page_ranges(ranges, count)
     digits = max(3, len(str(count)))
     outputs = []
     for first, last in parts:
@@ -83,6 +83,21 @@ def split_pdf(
                 writer.close()
 
         check_cancelled(cancel)
-        for output in outputs:
-            save_pdf(Path(temp_dir) / output.name, output, input_path=path, overwrite=False)
+        published: list[tuple[Path, FileIdentity | None]] = []
+        try:
+            for output in outputs:
+                staged = Path(temp_dir) / output.name
+                staged_identity = file_identity(staged)
+                save_pdf(staged, output, input_path=path, overwrite=False)
+                published.append((output, staged_identity))
+        except BaseException:
+            # Roll back any parts created during this publish loop, only if they
+            # are still the exact files Kerf just published.
+            for created, identity in reversed(published):
+                try:
+                    if identity is not None and file_identity(created) == identity:
+                        created.unlink()
+                except OSError:
+                    pass
+            raise
     return outputs

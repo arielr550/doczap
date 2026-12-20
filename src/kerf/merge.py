@@ -84,7 +84,7 @@ def layer_settings(path: Path, reader: PdfReader) -> DictionaryObject | None:
     if settings is None:
         return None
     if not isinstance(settings, DictionaryObject):
-        raise ValueError(f"{path.name} has damaged layer settings, so Kerf cannot merge it.")
+        raise ValueError(f"{path.name} has damaged layer settings, so Kerf cannot read its layers.")
     return settings
 
 

@@ -6,21 +6,45 @@ import tempfile
 import threading
 from collections.abc import Iterable
 from pathlib import Path
+from typing import BinaryIO
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageMath, ImageOps
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject, StreamObject
 
 from kerf.process import check_cancelled
-from kerf.utils.file_ops import validate_input_path, validate_output_path
+from kerf.utils.file_ops import FileIdentity, validate_input_path, validate_output_path
 from kerf.utils.save_pdf import save_pdf
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff")
 _FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "GIF", "TIFF")
 
 
+def _jpeg_bytes(image: Image.Image, source: BinaryIO) -> bytes | None:
+    """Return the raw JPEG stream if the image can pass through without re-encoding."""
+    if image.format == "JPEG":
+        source.seek(0)
+        return source.read()
+    if image.format == "MPO":
+        # Modern phone photos (HDR gain maps, portrait depth maps) are often MPOs.
+        # Embed only the primary JPEG frame when its bounds are clean.
+        mpinfo = getattr(image, "mpinfo", None)
+        entries = mpinfo.get(0xB002) if isinstance(mpinfo, dict) else None
+        if not entries or not isinstance(entries[0], dict):
+            return None
+        entry = entries[0]
+        size = entry.get("Size")
+        if entry.get("DataOffset") != 0 or not isinstance(size, int) or size <= 4:
+            return None
+        source.seek(0)
+        data = source.read(size)
+        if len(data) == size and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+            return data
+    return None
+
+
 def _image_stream(path: Path) -> tuple[StreamObject, int]:
-    # Restrict Pillow to raster decoders. Open only the first frame of a GIF or TIFF.
+    # Restrict Pillow to raster decoders. Open only the first frame of a GIF, TIFF or MPO.
     with path.open("rb") as source, Image.open(source, formats=_FORMATS) as image:
         image.load()
         stream = DecodedStreamObject()
@@ -30,17 +54,30 @@ def _image_stream(path: Path) -> tuple[StreamObject, int]:
         rotation = 0
         orientation = image.getexif().get(274, 1)
         angles = {1: 0, 3: 180, 6: 90, 8: 270}
-        if image.format == "JPEG" and image.mode in ("L", "RGB") and orientation in angles:
+        jpeg_data = (
+            _jpeg_bytes(image, source)
+            if image.mode in ("L", "RGB") and orientation in angles
+            else None
+        )
+        if jpeg_data is not None:
             rotation = angles[orientation]
             # Embed the original JPEG without another lossy encoding pass.
-            source.seek(0)
-            stream.set_data(source.read())
+            stream.set_data(jpeg_data)
             stream[NameObject("/Filter")] = NameObject("/DCTDecode")
         else:
             ImageOps.exif_transpose(image, in_place=True)
             if image.mode.startswith("I;16"):
                 # A direct conversion clips all values above 255 to white.
-                pixels = image.convert("I").point(lambda value: value / 257).convert("L")
+                scaled = image.convert("I")
+                pixels = scaled.point(lambda value: value / 257).convert("L")
+                transparent = image.info.get("transparency") if image.has_transparency_data else None
+                if isinstance(transparent, int):
+                    mask = ImageMath.lambda_eval(
+                        lambda args: (args["a"] != transparent) * 255, a=scaled
+                    ).convert("L")
+                    composited = Image.new("L", image.size, 255)
+                    composited.paste(pixels, mask=mask)
+                    pixels = composited
                 gray = True
             elif image.has_transparency_data:
                 rgba = image.convert("RGBA")
@@ -64,6 +101,8 @@ def _image_stream(path: Path) -> tuple[StreamObject, int]:
 def _add_photo(writer: PdfWriter, path: Path) -> None:
     try:
         image, rotation = _image_stream(path)
+    except Image.UnidentifiedImageError as exc:
+        raise ValueError(f"Cannot read {path.name} as a supported image.") from exc
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise ValueError(f"Cannot read {path.name} as an image ({exc}).") from exc
 
@@ -86,23 +125,29 @@ def photos_to_pdf(
     sources: Iterable[str | Path],
     destination: str | Path,
     *,
+    overwrite: bool = False,
+    replace_only: FileIdentity | None = None,
     cancel: threading.Event | None = None,
 ) -> int:
-    """Publish a new PDF without replacing any file. Return the number of pages."""
+    """Write one PDF page per photo to destination. Return the number of pages.
+
+    replace_only limits overwrite to the existing file with that identity.
+    """
     check_cancelled(cancel)
-    paths = [Path(path).expanduser() for path in sources]
+    paths = [Path(path).expanduser().resolve() for path in sources]
     if not paths:
         raise ValueError("Choose at least one image.")
     output = Path(destination).expanduser()
     output = output.parent.resolve() / output.name
-    validate_output_path(output, overwrite=False)
+    for path in paths:
+        validate_input_path(path)
+        if path.suffix.lower() not in IMAGE_EXTENSIONS:
+            raise ValueError(f"{path.name} is not a supported image.")
+    validate_output_path(output, overwrite=overwrite)
     writer = PdfWriter()
     try:
         for path in paths:
             check_cancelled(cancel)
-            validate_input_path(path)
-            if path.suffix.lower() not in IMAGE_EXTENSIONS:
-                raise ValueError(f"{path.name} is not a supported image.")
             _add_photo(writer, path)
         check_cancelled(cancel)
         with tempfile.TemporaryDirectory(prefix=".kerf_", dir=output.parent) as folder:
@@ -110,7 +155,13 @@ def photos_to_pdf(
             with staged.open("wb") as file:
                 writer.write(file)
             check_cancelled(cancel)
-            save_pdf(staged, output, input_path=paths[0], overwrite=False)
+            save_pdf(
+                staged,
+                output,
+                input_path=paths[0],
+                overwrite=overwrite,
+                replace_only=replace_only,
+            )
     finally:
         writer.close()
     return len(paths)

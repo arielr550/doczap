@@ -79,6 +79,14 @@ def project_version() -> str:
     return match.group(1)
 
 
+def _windows_powershell_env(**extra: str) -> dict[str, str]:
+    # PowerShell 7 (pwsh) exports its own PSModulePath, which breaks module
+    # autoloading in Windows PowerShell 5.1 (powershell.exe).
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+    env.update(extra)
+    return env
+
+
 def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
     """Query Windows Authenticode signatures for one or more files."""
     if not paths:
@@ -102,11 +110,7 @@ def authenticode_signatures(paths: list[Path]) -> list[dict[str, str]]:
         paths_file = Path(temporary) / "paths.json"
         out_file = Path(temporary) / "out.json"
         paths_file.write_text(json.dumps([str(path) for path in paths]), encoding="utf-8")
-        # PowerShell 7 (pwsh) exports its own PSModulePath, which breaks module
-        # autoloading in Windows PowerShell 5.1 (powershell.exe).
-        env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
-        env["KERF_SIG_PATHS"] = str(paths_file)
-        env["KERF_SIG_OUT"] = str(out_file)
+        env = _windows_powershell_env(KERF_SIG_PATHS=str(paths_file), KERF_SIG_OUT=str(out_file))
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
             env=env,
@@ -449,7 +453,7 @@ def write_libreoffice_source_notice(libreoffice: Path, notices: Path) -> None:
             "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
             "(Get-Item -LiteralPath $env:KERF_SOFFICE).VersionInfo.ProductVersion",
         ],
-        env={**os.environ, "KERF_SOFFICE": str(soffice)},
+        env=_windows_powershell_env(KERF_SOFFICE=str(soffice)),
         text=True,
     ).strip()
     if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version) is None:

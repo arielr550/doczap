@@ -225,6 +225,11 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertGreater(first.mediabox.width, second.mediabox.width)
         self.assertEqual(app.photos, [])
 
+        app.add_photos([str(portrait)])
+        app.photo_list.tree.selection_set(str(portrait))
+        app.remove_photos()
+        self.assertEqual(app.photo_status.get(), desktop.PHOTO_HINT)
+
     def test_opened_pdfs_go_to_the_merge_tab(self) -> None:
         report = self.document("report.docx")
         first, second = self.pdf("first.pdf"), self.pdf("second.pdf")
@@ -345,6 +350,8 @@ class DesktopShutdownTests(unittest.TestCase):
         app.root = Mock()
         app.status = Mock()
         app.merge_status = Mock()
+        app.photo_status = Mock()
+        app.split_status = Mock()
         app.worker = Mock()
         app.worker.is_alive.return_value = True
         app.cancel = threading.Event()
@@ -362,6 +369,17 @@ class DesktopShutdownTests(unittest.TestCase):
         self.assertTrue(app.closing)
         app.merge_status.set.assert_called_once_with("Stopping merge…")
         app.status.set.assert_not_called()
+
+    def test_confirmed_quit_during_photos_and_split_updates_status(self) -> None:
+        for task, attr in (("photos", "photo_status"), ("split", "split_status")):
+            with self.subTest(task=task):
+                app = self.app()
+                app.active_task = task
+                with patch("kerf.desktop.messagebox.askokcancel", return_value=True):
+                    app.quit()
+                self.assertTrue(app.cancel.is_set())
+                self.assertTrue(app.closing)
+                getattr(app, attr).set.assert_called_once_with("Stopping…")
 
     def test_confirmed_quit_cancels_then_waits_for_worker(self) -> None:
         app = self.app()
@@ -529,6 +547,165 @@ class MergeConsentTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"old")
 
 
+@unittest.skipUnless("desktop" in globals(), "Tk module is unavailable")
+class PhotoAndRoutingUiTests(unittest.TestCase):
+    """Photo save validation, busy guards, and routing checks. Need no display."""
+
+    def setUp(self) -> None:
+        from PIL import Image
+
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.folder = Path(temp_dir.name).resolve()
+        self.photo = self.folder / "photo.JPG"
+        Image.new("RGB", (10, 10), "red").save(self.photo)
+
+        self.app = desktop.App.__new__(desktop.App)
+        self.app.root = Mock()
+        self.app.notebook = Mock()
+        self.app.notebook.index.return_value = 0
+        self.app.sources = []
+        self.app.pdfs = []
+        self.app.photos = [self.photo]
+        self.app.split_source = None
+        self.app.split_page_count = 0
+        self.app.split_name = Mock()
+        self.app.ranges = Mock()
+        self.app.photo_status = Mock()
+        self.app.split_status = Mock()
+        self.app.split_reveal = Mock()
+        self.app.photo_list = Mock()
+        self.app.photo_list.output = None
+        self.app.busy = False
+        self.app.set_busy = Mock()
+        self.app.refresh_photos = Mock()
+        self.app.update_controls = Mock()
+        self.app.start_tool = Mock()
+
+    def test_create_pdf_declined_replacement_preserves_file_and_previous_output(self) -> None:
+        existing = self.folder / "existing.pdf"
+        existing.write_bytes(b"keep")
+        previous = self.folder / "previous.pdf"
+        self.app.photo_list.output = previous
+
+        with (
+            patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(existing)),
+            patch("kerf.desktop.messagebox.askyesno", return_value=False) as question,
+        ):
+            self.app.create_pdf()
+
+        question.assert_called_once()
+        self.assertIn("existing.pdf", question.call_args.args[1])
+        self.app.start_tool.assert_not_called()
+        self.assertEqual(self.app.photo_list.output, previous)
+        self.assertEqual(existing.read_bytes(), b"keep")
+
+    def test_create_pdf_confirmed_replacement_passes_replace_only(self) -> None:
+        existing = self.folder / "existing.pdf"
+        existing.write_bytes(b"keep")
+        agreed = desktop.file_identity(existing)
+
+        with (
+            patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(existing)),
+            patch("kerf.desktop.messagebox.askyesno", return_value=True) as question,
+        ):
+            self.app.create_pdf()
+
+        question.assert_called_once()
+        self.app.start_tool.assert_called_once()
+        kwargs = self.app.start_tool.call_args.kwargs
+        self.assertIs(kwargs["overwrite"], True)
+        self.assertEqual(kwargs["replace_only"], agreed)
+        self.assertEqual(kwargs["output"], existing)
+
+    def test_create_pdf_rejects_symlink_before_prompt(self) -> None:
+        target = self.folder / "target.pdf"
+        target.write_bytes(b"target")
+        link = self.folder / "link.pdf"
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            if os.name == "nt":
+                self.skipTest(f"Windows user cannot create symlinks: {exc}")
+            raise
+
+        with (
+            patch("kerf.desktop.filedialog.asksaveasfilename", return_value=str(link)),
+            patch("kerf.desktop.messagebox.askyesno") as question,
+            patch("kerf.desktop.messagebox.showerror") as error,
+        ):
+            self.app.create_pdf()
+
+        question.assert_not_called()
+        error.assert_called_once()
+        self.assertIn("symbolic link", error.call_args.args[1])
+        self.app.start_tool.assert_not_called()
+
+    def test_split_rejects_empty_pdf_and_invalid_ranges_before_folder_dialog(self) -> None:
+        from pypdf import PdfWriter
+
+        empty = self.folder / "empty.pdf"
+        with empty.open("wb") as handle:
+            PdfWriter().write(handle)
+        with patch("kerf.desktop.messagebox.showerror") as error:
+            self.app.set_split_source(empty)
+        error.assert_called_once()
+        self.assertIn("no pages", error.call_args.args[1])
+        self.assertIsNone(self.app.split_source)
+
+        self.app.split_source = self.folder / "pages.pdf"
+        self.app.split_page_count = 3
+        self.app.ranges.get.return_value = "3-1"
+        with (
+            patch("kerf.desktop.filedialog.askdirectory") as dialog,
+            patch("kerf.desktop.messagebox.showerror") as error,
+        ):
+            self.app.split()
+        dialog.assert_not_called()
+        error.assert_called_once()
+        self.assertEqual(error.call_args.args[0], "Invalid page ranges")
+        self.app.start_tool.assert_not_called()
+
+    def test_finish_tool_updates_photo_output_only_on_success(self) -> None:
+        previous = self.folder / "previous.pdf"
+        new_output = self.folder / "album.pdf"
+        self.app.photo_list.output = previous
+
+        with patch("kerf.desktop.messagebox.showerror") as error:
+            self.app.finish_tool("photos", None, new_output, "boom")
+        self.assertEqual(error.call_args.args[0], "Could not create PDF")
+        self.assertEqual(self.app.photo_list.output, previous)
+
+        self.app.finish_tool("photos", 1, new_output, None)
+        self.assertEqual(self.app.photo_list.output, new_output)
+        self.app.photo_list.reveal_button.grid.assert_called_once_with()
+
+    def test_add_photos_is_ignored_while_busy(self) -> None:
+        self.app.photos = []
+        self.app.busy = True
+        self.app.add_photos([str(self.photo)])
+        self.assertEqual(self.app.photos, [])
+        self.app.refresh_photos.assert_not_called()
+
+    def test_open_files_does_not_switch_tabs_for_missing_photos_or_pdfs(self) -> None:
+        self.app.photos = []
+        self.app.pdfs = []
+        self.app.add_pdfs = Mock()
+        self.app.open_files([str(self.folder / "missing.jpg"), str(self.folder / "missing.pdf")])
+        self.app.notebook.select.assert_not_called()
+
+    def test_choose_photos_includes_uppercase_extensions_on_linux(self) -> None:
+        with (
+            patch("kerf.desktop.sys.platform", "linux"),
+            patch("kerf.desktop.filedialog.askopenfilenames", return_value=()) as dialog,
+        ):
+            self.app.choose_photos()
+        filetypes = dialog.call_args.kwargs["filetypes"]
+        self.assertIn("*.JPG", filetypes[0][1])
+        self.assertIn("*.jpg", filetypes[0][1])
+        self.assertEqual(dialog.call_args.kwargs["initialdir"], self.photo.parent)
+
+
 @unittest.skipUnless("desktop" in globals(), "requires Tk module")
 class DesktopEntryTests(unittest.TestCase):
     def test_convert_check_mode_does_not_open_a_window(self) -> None:
@@ -570,6 +747,55 @@ class DesktopEntryTests(unittest.TestCase):
                     self.assertEqual(desktop.main(), 1)
             window.assert_not_called()
             self.assertEqual(output.read_bytes(), b"old")
+
+    def test_photos_check_mode_creates_and_refuses_to_replace(self) -> None:
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            photo = folder / "photo.jpg"
+            Image.new("RGB", (10, 10), "red").save(photo)
+            output = folder / "album.pdf"
+            with patch("kerf.desktop.tk.Tk") as window:
+                with patch("sys.argv", ["Kerf", "--check-photos", str(output), str(photo)]):
+                    self.assertEqual(desktop.main(), 0)
+                self.assertEqual(len(PdfReader(output).pages), 1)
+
+                output.write_bytes(b"old")
+                stderr = io.StringIO()
+                with (
+                    patch("sys.argv", ["Kerf", "--check-photos", str(output), str(photo)]),
+                    redirect_stderr(stderr),
+                ):
+                    self.assertEqual(desktop.main(), 1)
+                self.assertTrue(stderr.getvalue().strip())
+            window.assert_not_called()
+            self.assertEqual(output.read_bytes(), b"old")
+
+    def test_split_check_mode_splits_and_refuses_to_replace(self) -> None:
+        from test_merge import write_pdf
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            source = write_pdf(folder / "doc.pdf", 100, 200)
+            parts = folder / "parts"
+            parts.mkdir()
+            with patch("kerf.desktop.tk.Tk") as window:
+                with patch("sys.argv", ["Kerf", "--check-split", str(source), str(parts)]):
+                    self.assertEqual(desktop.main(), 0)
+                first = parts / "doc - 001.pdf"
+                self.assertEqual(len(PdfReader(first).pages), 1)
+
+                first.write_bytes(b"old")
+                stderr = io.StringIO()
+                with (
+                    patch("sys.argv", ["Kerf", "--check-split", str(source), str(parts)]),
+                    redirect_stderr(stderr),
+                ):
+                    self.assertEqual(desktop.main(), 1)
+                self.assertTrue(stderr.getvalue().strip())
+            window.assert_not_called()
+            self.assertEqual(first.read_bytes(), b"old")
 
 
 if __name__ == "__main__":

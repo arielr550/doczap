@@ -38,7 +38,7 @@ WINDOWS_ALLOWED_UNSIGNED = (
     "_internal/cryptography/hazmat/bindings/_rust.pyd",
     "_internal/_cffi_backend.*.pyd",
     # Native codecs and image extensions in the pinned Pillow wheel.
-    *(f"_internal/pil/_{module}.cp314-win_amd64.pyd" for module in (
+    *(f"_internal/pil/_{module}.*.pyd" for module in (
         "avif", "imaging", "imagingcms", "imagingft", "imagingmath",
         "imagingmorph", "imagingtk", "webp",
     )),
@@ -145,8 +145,11 @@ def check_notices(executable: Path) -> None:
             )
         # The Windows app bundles LibreOffice, so it points to its source.
         source = (notices / "LibreOffice-source.txt").read_text(encoding="utf-8")
-        build = os.environ.get("LIBREOFFICE_BUILD", "")
-        if f"/libreoffice/old/{build}" not in source:
+        build = os.environ.get("LIBREOFFICE_BUILD", "").strip()
+        if not build:
+            if not re.search(r"/libreoffice/old/\d+\.\d+\.\d+\.\d+/src/", source):
+                raise RuntimeError("The LibreOffice source notice does not include a versioned source URL")
+        elif f"/libreoffice/old/{build}/src/" not in source:
             raise RuntimeError(f"The LibreOffice source notice does not point to {build}")
         for name in ("LICENSE.html", "NOTICE"):
             if not (executable.parent / "LibreOffice" / name).is_file():
@@ -207,6 +210,9 @@ def main() -> None:
             raise RuntimeError("The packaged app could not combine images")
         if len(PdfReader(second).pages) != 2:
             raise RuntimeError("The packaged image PDF lost pages")
+        photos_pdf = second.read_bytes()
+        if run("--check-photos", str(second), str(jpeg), str(png)) == 0 or second.read_bytes() != photos_pdf:
+            raise RuntimeError("The packaged app replaced a photos PDF without consent")
         # Also verify an AES-encrypted PDF with an empty user password merges.
         aes_pdf = folder / "aes-restricted.pdf"
         aes_writer = PdfWriter()
@@ -231,6 +237,10 @@ def main() -> None:
         files = list(parts.iterdir())
         if len(files) != expected_pages or any(len(PdfReader(path).pages) != 1 for path in files):
             raise RuntimeError("The packaged split produced unexpected pages")
+        first_part = files[0]
+        first_part_bytes = first_part.read_bytes()
+        if run("--check-split", str(merged), str(parts)) == 0 or first_part.read_bytes() != first_part_bytes:
+            raise RuntimeError("The packaged app replaced a split PDF without consent")
 
         expected = sorted(path.name for path in (source, output, jpeg, png, second, aes_pdf, merged, parts))
         if sorted(path.name for path in folder.iterdir()) != expected:
